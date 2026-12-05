@@ -18,6 +18,8 @@ import {
 } from "./constants.mjs";
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const AUTH_HISTORY_FILE = "auth-history.jsonl";
+const AUTH_HISTORY_LIMIT_PER_EVENT = 100;
 
 function decodeJsonSegment(segment) {
   if (!BASE64URL_RE.test(segment) || segment.length % 4 === 1) return null;
@@ -75,6 +77,9 @@ export function decodeAccessTokenProfile(token, expectedOrigin = ORIGIN) {
   return {
     email: payload.email,
     emailVerified: payload.email_verified,
+    userId: payload.sub,
+    sessionId: payload.sid,
+    issuedAt: payload.iat * 1000,
     proxyProducts: payload.proxy_products.map(({ id, origin }) => ({ id, origin })),
   };
 }
@@ -89,15 +94,23 @@ export function credentialsPath(configDir) {
   return path.join(configDir, "credentials.json");
 }
 
-export async function writePrivateJson(target, value) {
+export function authHistoryPath(configDir) {
+  return path.join(configDir, AUTH_HISTORY_FILE);
+}
+
+async function writePrivateFile(target, contents) {
   await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   const temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+  await writeFile(temporary, contents, { mode: 0o600 });
   await rename(temporary, target);
   if (process.platform !== "win32") {
     await chmod(path.dirname(target), 0o700);
     await chmod(target, 0o600);
   }
+}
+
+export async function writePrivateJson(target, value) {
+  await writePrivateFile(target, `${JSON.stringify(value)}\n`);
 }
 
 function normalizeCredential(parsed) {
@@ -143,25 +156,135 @@ export async function readCredentialFile(target) {
   return credential;
 }
 
-export async function readCredentialState({ credentialFile, now = Date.now } = {}) {
+// Returns null when no credential file exists and `{ kind: "invalid" }` when it cannot be used.
+export async function inspectCredential(credentialFile) {
   let source;
   try {
     source = await readFile(credentialFile, "utf8");
   } catch (error) {
-    if (error?.code === "ENOENT") return "signed-out";
+    if (error?.code === "ENOENT") return null;
     throw new Error(`Cannot read zgap credentials: ${error.message}`);
   }
-
   let parsed;
   try {
     parsed = JSON.parse(source);
   } catch {
-    return "signed-out";
+    return { kind: "invalid" };
   }
-  const credential = normalizeCredential(parsed);
-  if (!credential) return "signed-out";
+  return normalizeCredential(parsed) ?? { kind: "invalid" };
+}
+
+export async function readCredentialState({ credentialFile, now = Date.now } = {}) {
+  const credential = await inspectCredential(credentialFile);
+  if (!credential || credential.kind === "invalid") return "signed-out";
   if (credential.kind === "api-key") return "api-key";
   return credential.refreshExpiresAt <= now() ? "expired" : "signed-in";
+}
+
+export function maskApiKey(apiKey) {
+  return apiKey.length >= 16 ? `****${apiKey.slice(-4)}` : "****";
+}
+
+function credentialIdentity(credential) {
+  if (credential?.kind === "api-key") return { method: "api-key", account: maskApiKey(credential.apiKey) };
+  if (credential?.kind !== "oauth") return null;
+  const { email, sessionId } = decodeAccessTokenProfile(credential.access_token, credential.origin);
+  return { method: "oauth", account: email, session: sessionId };
+}
+
+async function readStoredCredential(credentialFile) {
+  try {
+    const credential = await inspectCredential(credentialFile);
+    return { found: credential !== null, identity: credentialIdentity(credential) };
+  } catch {
+    return { found: true, identity: null };
+  }
+}
+
+function parseHistoryLine(line) {
+  try {
+    const value = JSON.parse(line);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function keepNewestPerEventKind(lines) {
+  const kept = new Map();
+  return lines.toReversed().filter((line) => {
+    const kind = parseHistoryLine(line)?.event;
+    kept.set(kind, (kept.get(kind) ?? 0) + 1);
+    return kept.get(kind) <= AUTH_HISTORY_LIMIT_PER_EVENT;
+  }).toReversed();
+}
+
+let historyErrorReported = false;
+function reportHistoryErrorOnce(error) {
+  if (historyErrorReported) return;
+  historyErrorReported = true;
+  process.stderr.write(`zgap: could not record auth history: ${error.message}\n`);
+}
+
+// Callers must hold the credential lock.
+async function recordAuthEvent(credentialFile, event, at = Date.now()) {
+  const target = authHistoryPath(path.dirname(credentialFile));
+  try {
+    let lines = [];
+    try {
+      lines = (await readFile(target, "utf8")).split("\n").filter(Boolean);
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    const entry = { at: new Date(at).toISOString(), ...event };
+    const last = parseHistoryLine(lines.at(-1));
+    if (
+      entry.event === "refresh_failed" && last?.event === "refresh_failed"
+      && last.reason === entry.reason && last.kept_token === entry.kept_token
+    ) {
+      lines[lines.length - 1] = JSON.stringify({
+        ...last,
+        count: (Number.isSafeInteger(last.count) ? last.count : 1) + 1,
+        last_at: entry.at,
+      });
+    } else {
+      lines.push(JSON.stringify(entry));
+    }
+    await writePrivateFile(target, `${keepNewestPerEventKind(lines).join("\n")}\n`);
+  } catch (error) {
+    reportHistoryErrorOnce(error);
+  }
+}
+
+export async function readAuthHistory(configDir) {
+  let source;
+  try {
+    source = await readFile(authHistoryPath(configDir), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return { events: [], skipped: 0 };
+    throw new Error(`Cannot read zgap auth history: ${error.message}`);
+  }
+  const events = [];
+  let skipped = 0;
+  for (const line of source.split("\n").filter(Boolean)) {
+    const event = parseHistoryLine(line);
+    if (typeof event?.event === "string" && typeof event.at === "string" && Number.isFinite(Date.parse(event.at))) {
+      events.push(event);
+    } else {
+      skipped += 1;
+    }
+  }
+  return { events, skipped };
+}
+
+async function storeSignedInCredential(credentialFile, credential) {
+  const { identity: replaced } = await readStoredCredential(credentialFile);
+  await writePrivateJson(credentialFile, credential);
+  await recordAuthEvent(credentialFile, {
+    event: "login",
+    ...credentialIdentity(normalizeCredential(credential)),
+    ...(replaced && { replaced }),
+  });
 }
 
 export async function deviceIdFor(configDir) {
@@ -272,7 +395,7 @@ export async function commitOAuthCredential(credentialFile, attemptId, credentia
     }
     // Claim the attempt before writing so a failed write cannot later revive this completed login.
     await rm(oauthAttemptFile(credentialFile), { force: true });
-    await writePrivateJson(credentialFile, credential);
+    await storeSignedInCredential(credentialFile, credential);
   });
 }
 
@@ -291,7 +414,7 @@ export async function saveApiKey({ configDir = defaultConfigDir(), apiKey } = {}
   await withCredentialLock(credentialFile, async () => {
     // A later explicit API-key choice owns the credential even if an earlier browser flow finishes afterward.
     await rm(oauthAttemptFile(credentialFile), { force: true });
-    await writePrivateJson(credentialFile, { api_key: apiKey });
+    await storeSignedInCredential(credentialFile, { api_key: apiKey });
   });
 }
 
@@ -306,7 +429,9 @@ export async function logout({ configDir = defaultConfigDir() } = {}) {
   // Invalidate pending browser login before deleting so a late token response cannot sign the user back in.
   await withCredentialLock(credentialFile, async () => {
     await rm(oauthAttemptFile(credentialFile), { force: true });
+    const { found, identity } = await readStoredCredential(credentialFile);
     await rm(credentialFile, { force: true });
+    if (found) await recordAuthEvent(credentialFile, { event: "logout", ...identity });
   });
 }
 
@@ -327,7 +452,19 @@ export async function resolveAccessToken({
     const timestamp = now();
     const accessRemainingMs = credential.accessExpiresAt - timestamp;
     if (accessRemainingMs > REFRESH_START_MS) return credential.access_token;
-    if (credential.refreshExpiresAt <= timestamp) throw new Error("zgap session expired. Run `zgap login` again.");
+    const tokenStillUsable = accessRemainingMs > REFRESH_REQUIRED_MS;
+    const { sessionId } = decodeAccessTokenProfile(credential.access_token, credential.origin);
+    const recordFailure = (reason, keptToken) => recordAuthEvent(credentialFile, {
+      event: "refresh_failed",
+      reason,
+      kept_token: keptToken,
+      session: sessionId,
+      access_expires_at: credential.access_expires_at,
+    }, timestamp);
+    if (credential.refreshExpiresAt <= timestamp) {
+      await recordFailure("session_expired", false);
+      throw new Error("zgap session expired. Run `zgap login` again.");
+    }
 
     let response;
     try {
@@ -342,19 +479,23 @@ export async function resolveAccessToken({
         signal: AbortSignal.timeout(requestTimeoutMs),
       });
     } catch (error) {
+      await recordFailure(error?.name === "TimeoutError" ? "timeout" : "network", tokenStillUsable);
       // The still-valid JWT keeps the CLI usable while a transient network failure clears.
-      if (accessRemainingMs > REFRESH_REQUIRED_MS) return credential.access_token;
+      if (tokenStillUsable) return credential.access_token;
       throw error;
     }
     const body = await response.json().catch(() => null);
     if (!response.ok) {
-      if (response.status >= 500 && accessRemainingMs > REFRESH_REQUIRED_MS) return credential.access_token;
+      const keptToken = response.status >= 500 && tokenStillUsable;
+      await recordFailure(`http_${response.status}`, keptToken);
+      if (keptToken) return credential.access_token;
       const loginHint = response.status >= 400 && response.status < 500 ? " Run `zgap login` again." : "";
       throw new Error(`Token refresh failed (${response.status}).${loginHint}`);
     }
+    const refreshedProfile = decodeAccessTokenProfile(body?.access_token, credential.origin);
     if (
       body?.token_type !== "Bearer"
-      || !decodeAccessTokenProfile(body.access_token, credential.origin)
+      || !refreshedProfile
       || typeof body.refresh_token !== "string"
       || !REFRESH_TOKEN_RE.test(body.refresh_token)
       || !Number.isFinite(body.expires_in)
@@ -362,6 +503,7 @@ export async function resolveAccessToken({
       || !Number.isFinite(body.refresh_expires_in)
       || body.refresh_expires_in <= 0
     ) {
+      await recordFailure("invalid_response", false);
       throw new Error("Token refresh returned an invalid response. Run `zgap login` again.");
     }
     const next = {
@@ -373,6 +515,11 @@ export async function resolveAccessToken({
       refresh_token: body.refresh_token,
     };
     await writePrivateJson(credentialFile, next);
+    await recordAuthEvent(credentialFile, {
+      event: "refresh",
+      session: refreshedProfile.sessionId,
+      access_expires_at: next.access_expires_at,
+    }, timestamp);
     return next.access_token;
   });
 }

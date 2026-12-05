@@ -68,6 +68,9 @@ test("JWT access token profile은 계약 필드만 표시용으로 해석한다"
   assert.deepEqual(decodeAccessTokenProfile(ACCESS_NEW), {
     email: "new@example.com",
     emailVerified: true,
+    userId: "1",
+    sessionId: "2",
+    issuedAt: 1_700_000_000_000,
     proxyProducts: [{ id: "claude", origin: "https://ai-proxy.zz.gg" }],
   });
   assert.equal(decodeAccessTokenProfile(`${ACCESS_NEW.slice(0, -1)}!`), null);
@@ -88,6 +91,9 @@ test("JWT access token profile은 계약 필드만 표시용으로 해석한다"
   assert.deepEqual(decodeAccessTokenProfile(configuredToken, configuredOrigin), {
     email: "host@example.com",
     emailVerified: true,
+    userId: "1",
+    sessionId: "2",
+    issuedAt: 1_700_000_000_000,
     proxyProducts: [{ id: "codex", origin: configuredOrigin }],
   });
 });
@@ -3047,6 +3053,138 @@ test("credential 상태는 OAuth 만료와 정적 API key를 구분한다", asyn
     () => readCredentialState({ credentialFile: unreadablePath, now: () => now }),
     /Cannot read zgap credentials/,
   );
+});
+
+test("auth history는 로그인, API key 전환, 로그아웃을 token 없이 기록한다", async (t) => {
+  const configDir = await tempDir(t);
+  const credentialFile = path.join(configDir, "credentials.json");
+  const historyFile = path.join(configDir, "auth-history.jsonl");
+  const apiKey = "sk-test-static-key-3f9a";
+  const { beginOAuthCredential, commitOAuthCredential, logout, readAuthHistory, saveApiKey } = await import("../src/credentials.mjs");
+  const attempt = await beginOAuthCredential(credentialFile);
+  await commitOAuthCredential(credentialFile, attempt, {
+    access_expires_at: "2099-01-02T00:00:00.000Z",
+    access_token: ACCESS_NEW,
+    device_id: "d".repeat(43),
+    origin: "https://ai-proxy.zz.gg",
+    refresh_expires_at: "2099-01-05T00:00:00.000Z",
+    refresh_token: REFRESH_NEW,
+  });
+  await saveApiKey({ configDir, apiKey });
+  await logout({ configDir });
+  await logout({ configDir });
+
+  const { events } = await readAuthHistory(configDir);
+  assert.deepEqual(events.map(({ at, ...event }) => event), [
+    { event: "login", method: "oauth", account: "new@example.com", session: "2" },
+    { event: "login", method: "api-key", account: "****3f9a", replaced: { method: "oauth", account: "new@example.com", session: "2" } },
+    { event: "logout", method: "api-key", account: "****3f9a" },
+  ]);
+  const raw = await readFile(historyFile, "utf8");
+  for (const secret of [ACCESS_NEW, REFRESH_NEW, apiKey]) assert.equal(raw.includes(secret), false);
+  assert.equal((await stat(historyFile)).mode & 0o777, 0o600);
+});
+
+test("auth history는 refresh 결과를 기록하고 같은 원인의 연속 실패를 한 줄로 합친다", async (t) => {
+  const configDir = await tempDir(t);
+  const credentialPath = path.join(configDir, "credentials.json");
+  await writeFile(credentialPath, JSON.stringify({
+    access_expires_at: "2026-08-11T02:00:00.000Z",
+    access_token: ACCESS_OLD,
+    device_id: "d".repeat(43),
+    origin: "https://ai-proxy.zz.gg",
+    refresh_expires_at: "2026-08-14T00:00:00.000Z",
+    refresh_token: REFRESH_OLD,
+  }), { mode: 0o600 });
+  const { readAuthHistory, resolveAccessToken } = await import("../src/credentials.mjs");
+  for (const minute of [0, 1, 2]) {
+    assert.equal(await resolveAccessToken({
+      credentialFile: credentialPath,
+      now: () => Date.parse("2026-08-11T00:00:00.000Z") + minute * 60_000,
+      fetchImpl: async () => new Response("unavailable", { status: 503 }),
+    }), ACCESS_OLD);
+  }
+  assert.equal(await resolveAccessToken({
+    credentialFile: credentialPath,
+    now: () => Date.parse("2026-08-11T00:05:00.000Z"),
+    fetchImpl: async () => new Response(JSON.stringify({
+      access_token: ACCESS_NEW,
+      expires_in: 86_400,
+      refresh_expires_in: 345_600,
+      refresh_token: REFRESH_NEW,
+      token_type: "Bearer",
+    }), { status: 200 }),
+  }), ACCESS_NEW);
+
+  assert.deepEqual((await readAuthHistory(configDir)).events, [
+    {
+      at: "2026-08-11T00:00:00.000Z",
+      event: "refresh_failed",
+      reason: "http_503",
+      kept_token: true,
+      session: "2",
+      access_expires_at: "2026-08-11T02:00:00.000Z",
+      count: 3,
+      last_at: "2026-08-11T00:02:00.000Z",
+    },
+    { at: "2026-08-11T00:05:00.000Z", event: "refresh", session: "2", access_expires_at: "2026-08-12T00:05:00.000Z" },
+  ]);
+});
+
+test("auth history는 refresh 기록이 많아도 이벤트 종류별 최신 기록과 로그인 기록을 남긴다", async (t) => {
+  const configDir = await tempDir(t);
+  const login = { at: "2026-08-01T00:00:00.000Z", event: "login", method: "api-key", account: "****" };
+  const refreshes = Array.from({ length: 120 }, (_, index) => ({
+    at: new Date(Date.parse("2026-08-02T00:00:00.000Z") + index * 60_000).toISOString(),
+    event: "refresh",
+  }));
+  await writeFile(
+    path.join(configDir, "auth-history.jsonl"),
+    `${[login, ...refreshes].map((event) => JSON.stringify(event)).join("\n")}\n`,
+    { mode: 0o600 },
+  );
+  await writeFile(path.join(configDir, "credentials.json"), JSON.stringify({ api_key: "sk-test-static-key" }), { mode: 0o600 });
+  const { logout, readAuthHistory } = await import("../src/credentials.mjs");
+
+  await logout({ configDir });
+
+  const { events } = await readAuthHistory(configDir);
+  assert.deepEqual(events[0], login);
+  assert.deepEqual(events.filter(({ event }) => event === "refresh"), refreshes.slice(20));
+  assert.equal(events.at(-1).event, "logout");
+});
+
+test("auth history를 쓸 수 없어도 token refresh 결과는 바뀌지 않는다", async (t) => {
+  const configDir = await tempDir(t);
+  const credentialPath = path.join(configDir, "credentials.json");
+  await writeFile(credentialPath, JSON.stringify({
+    access_expires_at: "2026-08-11T03:59:00.000Z",
+    access_token: ACCESS_OLD,
+    device_id: "d".repeat(43),
+    origin: "https://ai-proxy.zz.gg",
+    refresh_expires_at: "2026-08-14T00:00:00.000Z",
+    refresh_token: REFRESH_OLD,
+  }), { mode: 0o600 });
+  await mkdir(path.join(configDir, "auth-history.jsonl"));
+  const { resolveAccessToken } = await import("../src/credentials.mjs");
+  const writeStderr = process.stderr.write;
+  process.stderr.write = () => true;
+  try {
+    assert.equal(await resolveAccessToken({
+      credentialFile: credentialPath,
+      now: () => Date.parse("2026-08-11T00:00:00.000Z"),
+      fetchImpl: async () => new Response(JSON.stringify({
+        access_token: ACCESS_NEW,
+        expires_in: 86_400,
+        refresh_expires_in: 345_600,
+        refresh_token: REFRESH_NEW,
+        token_type: "Bearer",
+      }), { status: 200 }),
+    }), ACCESS_NEW);
+  } finally {
+    process.stderr.write = writeStderr;
+  }
+  assert.equal(JSON.parse(await readFile(credentialPath, "utf8")).refresh_token, REFRESH_NEW);
 });
 
 test("logout은 credential과 refresh lock을 제거하고 없는 상태에서도 성공한다", async (t) => {

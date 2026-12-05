@@ -12,7 +12,8 @@
 
 - `bin/zgap.mjs`: Bun executable entrypoint.
 - `src/cli.mjs`: command dispatch, help, installation detection, and start screen wiring.
-- `src/login.mjs` and `src/credentials.mjs`: browser OAuth and private credential storage.
+- `src/login.mjs` and `src/credentials.mjs`: browser OAuth, private credential storage, and the auth history.
+- `src/status.mjs`: the read-only `zgap status` report.
 - `src/config.mjs`: strict `config.yml` parsing and agent proxy host normalization.
 - `src/preferences.mjs`: persistent local launch-mode preferences.
 - `src/catalog.mjs` and `src/codex.mjs`: Codex-specific discovery, ephemeral catalog assembly, and launch arguments.
@@ -56,6 +57,8 @@
 ## Ownership Boundaries
 
 - Keep OAuth protocol and credential-file changes in `src/login.mjs` and `src/credentials.mjs`.
+- Record auth history in `src/credentials.mjs` inside the credential lock, after the credential change. Never store a token or a full API key there, and never let a history write failure change the auth result.
+- Keep `zgap status` read-only in `src/status.mjs`: no proxy request, token refresh, credential lock, or `config.yml` creation.
 - Keep runtime host parsing and validation in `src/config.mjs`.
 - Keep persistent launch-mode state in `src/preferences.mjs`.
 - Keep catalog validation and temporary-file lifecycle in `src/catalog.mjs`.
@@ -79,7 +82,7 @@
 
 ## Multi-Agent Contract
 
-- Keep `login` credential-only: write the zgap credential path and do not mutate the user's Codex configuration.
+- Keep `login` credential-only: write the zgap credential path and its auth history, and do not mutate the user's Codex configuration.
 - Keep agent configuration process-local: `zgap codex` injects launch arguments and a temporary catalog, `zgap claude` injects child environment and inline settings, and `zgap omp` additively loads the shipped provider override with a required extension-owned CLI flag. Regular OMP configuration, ambient extensions, and history remain active and untouched.
 - Preserve each supported agent's normal local configuration and history.
 

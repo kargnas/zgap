@@ -10,7 +10,7 @@ function invalidConfig() {
   return new Error("Invalid zgap config: expected only `host` with a hostname.");
 }
 
-export async function readProxyConfig(configDir) {
+export async function readProxyConfig(configDir, { create = true } = {}) {
   const configPath = path.join(configDir, "config.yml");
   let source;
   try {
@@ -19,6 +19,7 @@ export async function readProxyConfig(configDir) {
     if (error?.code !== "ENOENT") {
       throw new Error(`Cannot read zgap config: ${error.message}`);
     }
+    if (!create) return { host: DEFAULT_HOST, origin: `https://${DEFAULT_HOST}` };
     try {
       await mkdir(configDir, { recursive: true });
       // Exclusive creation preserves a config written by another zgap process or the user.

@@ -13,6 +13,7 @@ import { runCodex } from "./codex.mjs";
 import { runClaude } from "./claude.mjs";
 import { runOmp } from "./omp.mjs";
 import { runServe } from "./serve.mjs";
+import { runStatus } from "./status.mjs";
 import { discoverOmpSkills } from "./omp-skills.mjs";
 import { readProxyConfig } from "./config.mjs";
 import {
@@ -67,6 +68,7 @@ function printHelp() {
   zgap login api              Configure a static proxy API key
   zgap login --api-key <key>  Save a static proxy API key without prompting
   zgap logout                 Sign out on this device
+  zgap status                 Show the active credential and recent auth history
   zgap codex [args...]        Run Codex through the configured proxy
   zgap claude [args...]       Run Claude through the configured proxy
   zgap omp [args...]          Run OMP through the configured proxy
@@ -101,6 +103,7 @@ export async function main({
   claudeRunner = runClaude,
   ompRunner = runOmp,
   serveRunner = runServe,
+  statusRunner = runStatus,
   log = console.log,
   cwd = process.cwd(),
 } = {}) {
@@ -137,6 +140,7 @@ export async function main({
     log("Logged out.");
     return 0;
   }
+  if (command === "status") return statusRunner(args, { configDir, log });
   if (command === "codex") {
     if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
       log(`${CODEX_USAGE_NOTES}\n`);

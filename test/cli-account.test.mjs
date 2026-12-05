@@ -51,6 +51,19 @@ test("정적 API key 상태는 JWT profile을 읽지 않고 메뉴에 전달한�
   assert.equal(menuOptions.accountProfile, undefined);
 });
 
+test("status는 설정 폴더와 인자를 상태 출력기로 넘긴다", async () => {
+  const { main } = await import("../src/cli.mjs");
+  let received;
+  const result = await main({
+    argv: ["status"],
+    configDir: "/tmp/zgap-config",
+    statusRunner: async (args, options) => { received = { args, configDir: options.configDir }; return 0; },
+  });
+
+  assert.equal(result, 0);
+  assert.deepEqual(received, { args: [], configDir: "/tmp/zgap-config" });
+});
+
 test("login api는 선택 메뉴 없이 API key를 바로 저장한다", async () => {
   const { main } = await import("../src/cli.mjs");
   const calls = [];
