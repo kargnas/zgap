@@ -33,6 +33,10 @@ Keys passed with `--api-key` may appear in shell history and process listings. S
 
 Browser OAuth and API-key login replace each other because only one credential is active. Both modes use the same private `credentials.json`; zgap writes it with mode `0600` and its directory with mode `0700` on macOS and Linux. `zgap logout` removes either credential.
 
+`zgap status` shows the active credential and the most recent sign-in events, for investigating authentication problems. For browser OAuth it shows the account, user and session IDs, and when the access and refresh tokens expire. An API key appears masked, with at most its last four characters. The command only reads local files: it does not contact the proxy, refresh the token, or create `config.yml`. Times appear in the local time zone.
+
+zgap records each sign-in, sign-out, token refresh, and failed refresh in `auth-history.jsonl` next to `credentials.json`, with mode `0600`. Each entry stores the time, the sign-in method, and the account: the email and session ID for browser OAuth, or the masked API key. It never stores a token or a full API key. zgap keeps only the newest entries of each event type, and consecutive refresh failures with the same cause become one entry with a count.
+
 Proxy requests include diagnostic context for the private administrator: the agent name, zgap version,
 hostname and OS, full working directory and project name, launch and process IDs, and a session ID when
 the command resumes one. The proxy stores this context with request usage for up to 90 days. It does not
@@ -88,6 +92,7 @@ zgap login oauth            Configure browser OAuth
 zgap login api              Configure a static proxy API key
 zgap login --api-key <key>  Save a static proxy API key without prompting
 zgap logout                 Remove the active credential
+zgap status                 Show the active credential and recent auth history
 zgap codex [args...]        Run Codex
 zgap claude [args...]       Run Claude Code
 zgap omp [args...]          Run OMP with process-local provider overrides
