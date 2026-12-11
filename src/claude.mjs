@@ -33,7 +33,11 @@ const MODEL_ALIASES = [
   ["ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-"],
   ["ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-"],
   ["ANTHROPIC_DEFAULT_FABLE_MODEL", "claude-fable-"],
+  ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "claude-haiku-"],
 ];
+// Claude Code keeps only the highest-priority source's modelPicker, so this empty one hides
+// rows another provider wrote into the user's settings and /model lists the gateway catalog.
+const GATEWAY_MODEL_PICKER = { options: [], replaceBuiltInOptions: false };
 
 async function fetchClaudeModels(configDir, origin) {
   const url = new URL("/v1/models", origin);
@@ -206,6 +210,7 @@ export async function runClaude(args, {
       env.ANTHROPIC_CUSTOM_HEADERS = Object.entries(requestHeaders).map(([key, value]) => `${key}: ${value}`).join("\n");
       // SDK callers supply hooks and permissions here; only proxy-owned settings take precedence.
       proxyArgs.push("--settings", JSON.stringify({
+        modelPicker: GATEWAY_MODEL_PICKER,
         ...extracted.settings,
         apiKeyHelper: apiKeyHelper(credentialsPath(configDir)),
         env: { ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
