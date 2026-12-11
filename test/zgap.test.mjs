@@ -24,6 +24,14 @@ const ACCESS_OLD = jwt("old@example.com", "codex");
 const ACCESS_NEW = jwt("new@example.com", "claude");
 const REFRESH_OLD = `zgap-rt-${"c".repeat(43)}`;
 const REFRESH_NEW = `zgap-rt-${"d".repeat(43)}`;
+function gitRepoRootOf(cwd) {
+  try {
+    const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return { repo: path.dirname(commonDir) };
+  } catch {
+    return {};
+  }
+}
 
 test("request context는 허용 필드만 UTF-8 Base64URL로 인코딩한다", async () => {
   const { REQUEST_CONTEXT_HEADER, createRequestContext, decodeRequestContext, requestContextHeaders, resumeSessionId } = await import("../src/request-context.mjs");
@@ -61,6 +69,48 @@ test("request context는 허용 필드만 UTF-8 Base64URL로 인코딩한다", a
   assert.equal(resumeSessionId(["--print", "prompt text"]), undefined);
   assert.equal(resumeSessionId(["--resume=session-456"]), "session-456");
   assert.equal(decodeRequestContext(Buffer.from("{}", "utf8").toString("base64url")), null);
+});
+
+test("request context repo는 같은 저장소의 모든 worktree에서 main worktree 루트를 가리킨다", async (t) => {
+  const { REQUEST_CONTEXT_HEADER, createRequestContext, decodeRequestContext, requestContextHeaders } = await import("../src/request-context.mjs");
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "zgap-repo-context-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const main = path.join(root, "main");
+  const linked = path.join(root, "linked");
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "ignore" });
+  await mkdir(main);
+  git(main, "init", "-q");
+  git(main, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
+  git(main, "worktree", "add", "-q", linked);
+  await mkdir(path.join(linked, "nested"));
+  const repoOf = (cwd) => createRequestContext({ tool: "codex", cwd }).repo;
+
+  assert.equal(repoOf(main), main);
+  assert.equal(repoOf(linked), main);
+  assert.equal(repoOf(path.join(linked, "nested")), main);
+
+  const plain = path.join(root, "plain");
+  await mkdir(plain);
+  const plainHeader = requestContextHeaders(createRequestContext({ tool: "codex", cwd: plain }))[REQUEST_CONTEXT_HEADER];
+  assert.equal(Object.hasOwn(decodeRequestContext(plainHeader), "repo"), false);
+  const linkedHeader = requestContextHeaders(createRequestContext({ tool: "codex", cwd: linked }))[REQUEST_CONTEXT_HEADER];
+  assert.equal(decodeRequestContext(linkedHeader).repo, main);
+
+  const broken = path.join(root, "broken");
+  await mkdir(broken);
+  await writeFile(path.join(broken, ".git"), `gitdir: ${path.join(root, "missing")}\n`);
+  assert.equal(repoOf(broken), undefined);
+
+  const gitless = path.join(root, "gitless");
+  await mkdir(gitless);
+  git(gitless, "init", "-q");
+  const savedPath = process.env.PATH;
+  process.env.PATH = path.join(root, "no-bin");
+  try {
+    assert.equal(repoOf(gitless), undefined);
+  } finally {
+    process.env.PATH = savedPath;
+  }
 });
 
 test("JWT access token profile은 계약 필드만 표시용으로 해석한다", async () => {
@@ -903,6 +953,7 @@ else {
     os_arch: expectedSystemInfo.os_arch,
     cwd: process.cwd(),
     project: path.basename(process.cwd()),
+    ...gitRepoRootOf(process.cwd()),
     launch_id: codexContext.launch_id,
     pid: codexContext.pid,
   });

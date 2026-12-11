@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import os from "node:os";
@@ -8,9 +9,31 @@ export const REQUEST_CONTEXT_HEADER = "X-Zgap-Request-Context";
 const TOOLS = new Set(["codex", "claude", "omp"]);
 const CONTEXT_FIELDS = [
   "v", "tool", "wrapper_version", "hostname", "os_name", "os_version", "os_arch",
-  "cwd", "project", "session_id", "launch_id", "pid",
+  "cwd", "project", "repo", "session_id", "launch_id", "pid",
 ];
 const WRAPPER_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+const GIT_TIMEOUT_MS = 2000;
+const repoRoots = new Map();
+
+// Every worktree of one repository shares the common git dir, so its parent names the repository.
+function gitRepoRoot(cwd) {
+  const absoluteCwd = path.resolve(cwd);
+  if (repoRoots.has(absoluteCwd)) return repoRoots.get(absoluteCwd);
+  let root;
+  try {
+    const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      cwd: absoluteCwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: GIT_TIMEOUT_MS,
+    }).trim();
+    root = commonDir ? path.dirname(commonDir) : undefined;
+  } catch {
+    root = undefined;
+  }
+  repoRoots.set(absoluteCwd, root);
+  return root;
+}
 
 export function resumeSessionId(args) {
   if (!Array.isArray(args)) return undefined;
@@ -54,6 +77,7 @@ export function createRequestContext({
     }),
     cwd: absoluteCwd,
     project: path.basename(absoluteCwd),
+    repo: gitRepoRoot(absoluteCwd),
     launch_id: String(launchId),
     pid,
   };

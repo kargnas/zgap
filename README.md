@@ -39,7 +39,8 @@ zgap records each sign-in, sign-out, token refresh, and failed refresh in `auth-
 
 Proxy requests include diagnostic context for the private administrator: the agent name, zgap version,
 hostname and OS, full working directory and project name, launch and process IDs, and a session ID when
-the command resumes one. The proxy stores this context with request usage for up to 90 days. It does not
+the command resumes one. When the working directory is inside a git repository, the context also includes the
+full path of the repository's main worktree, so every worktree of one repository reports the same value. The proxy stores this context with request usage for up to 90 days. It does not
 include prompts or the full command line, and the proxy removes the diagnostic header before contacting
 the model provider.
 
