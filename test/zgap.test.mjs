@@ -1141,6 +1141,7 @@ test("claude는 gateway 목록으로 계열별 별칭만 채우고 모델 선택
     { id: "claude-opus-5-5[1m]" },
     { id: "claude-opus-5[1m]" },
     { id: "claude-sonnet-5[1m]" },
+    { id: "claude-haiku-5[1m]" },
   ];
   let modelRequest;
   const gateway = createServer((request, response) => {
@@ -1167,7 +1168,7 @@ test("claude는 gateway 목록으로 계열별 별칭만 채우고 모델 선택
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.FAKE_CLAUDE_MARKER, JSON.stringify({
   argv: process.argv.slice(2),
-  env: Object.fromEntries(["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_PROXY_URL", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CONFIG_DIR"].map((key) => [key, process.env[key] ?? null])),
+  env: Object.fromEntries(["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_PROXY_URL", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CONFIG_DIR"].map((key) => [key, process.env[key] ?? null])),
 }));
 process.exitCode = 7;
 `);
@@ -1190,6 +1191,8 @@ process.exitCode = 7;
   assert.equal(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "claude-opus-5-5[1m]");
   assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "claude-sonnet-5[1m]");
   assert.equal(settings.env.ANTHROPIC_DEFAULT_FABLE_MODEL, "claude-fable-5-1[1m]");
+  assert.equal(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "claude-haiku-5[1m]");
+  assert.deepEqual(settings.modelPicker, { options: [], replaceBuiltInOptions: false });
   assert.equal(settings.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
   assert.equal(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "262144");
   assert.equal(settings.env.CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK, "1");
@@ -1214,6 +1217,7 @@ process.exitCode = 7;
   assert.equal(invocation.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "claude-opus-5-5[1m]");
   assert.equal(invocation.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "claude-sonnet-5[1m]");
   assert.equal(invocation.env.ANTHROPIC_DEFAULT_FABLE_MODEL, "claude-fable-5-1[1m]");
+  assert.equal(invocation.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, "claude-haiku-5[1m]");
   assert.equal(invocation.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY, "1");
   assert.equal(invocation.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, "262144");
   assert.equal(invocation.env.CLAUDE_CODE_API_BASE_URL, null);
@@ -1233,6 +1237,7 @@ process.exitCode = 7;
   const externalSettings = {
     disableAllHooks: true,
     permissions: { deny: ["Bash(rm:*)"] },
+    modelPicker: { options: [{ model: "caller-model" }] },
     apiKeyHelper: "wrong-helper",
     env: {
       APP_MODE: "test",
