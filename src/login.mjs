@@ -18,12 +18,15 @@ import {
 } from "./credentials.mjs";
 import { readSystemInfo } from "./system-info.mjs";
 
-function defaultOpenBrowser(url) {
+const BROWSER_COMMANDS = {
+  darwin: ["open"],
   // cmd.exe `start` would cut the URL at its first `&`, so Windows opens it without a shell.
-  const [command, ...args] = process.platform === "darwin" ? ["open", url]
-    : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url]
-      : ["xdg-open", url];
-  const child = spawn(command, args, { detached: true, stdio: "ignore" });
+  win32: ["rundll32", "url.dll,FileProtocolHandler"],
+};
+
+function defaultOpenBrowser(url) {
+  const [command, ...args] = BROWSER_COMMANDS[process.platform] ?? ["xdg-open"];
+  const child = spawn(command, [...args, url], { detached: true, stdio: "ignore" });
   child.on("error", () => {});
   child.unref();
 }

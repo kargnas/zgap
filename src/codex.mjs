@@ -9,18 +9,10 @@ import { createRequestContext, requestContextHeaders, resumeSessionId } from "./
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
 
-function providerTable(credentialFile, origin, headers, spaced = false) {
-  const quote = JSON.stringify;
-  const apiBaseUrl = `${origin}/v1`;
-  const httpHeaders = `{${quote(Object.keys(headers)[0])}=${quote(Object.values(headers)[0])}}`;
-  if (spaced) {
-    return `{ name = ${quote(CODEX_PROVIDER_ID)}, base_url = ${quote(apiBaseUrl)}, http_headers = ${httpHeaders}, auth = { command = ${quote(process.execPath)}, args = [${quote(CLI_FILE)}, ${quote("auth-token")}, ${quote(credentialFile)}] } }`;
-  }
-  return `{name=${quote(CODEX_PROVIDER_ID)},base_url=${quote(apiBaseUrl)},http_headers=${httpHeaders},auth={command=${quote(process.execPath)},args=[${quote(CLI_FILE)},${quote("auth-token")},${quote(credentialFile)}]}}`;
-}
-
 function providerConfig(credentialFile, origin, headers) {
-  return `model_providers.${CODEX_PROVIDER_ID}=${providerTable(credentialFile, origin, headers)}`;
+  const quote = JSON.stringify;
+  const httpHeaders = `{${quote(Object.keys(headers)[0])}=${quote(Object.values(headers)[0])}}`;
+  return `model_providers.${CODEX_PROVIDER_ID}={name=${quote(CODEX_PROVIDER_ID)},base_url=${quote(`${origin}/v1`)},http_headers=${httpHeaders},auth={command=${quote(process.execPath)},args=[${quote(CLI_FILE)},${quote("auth-token")},${quote(credentialFile)}]}}`;
 }
 
 export async function runCodex(args, {
