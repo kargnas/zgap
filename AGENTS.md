@@ -19,9 +19,9 @@
 - `src/preferences.mjs`: persistent local launch-mode preferences.
 - `src/catalog.mjs` and `src/codex.mjs`: Codex-specific discovery, ephemeral catalog assembly, and launch arguments.
 - `src/models.mjs`: the model saved in an agent's settings and its replacement when the proxy does not list it.
-- `src/executable.mjs`: agent lookup on PATH and Windows command shim resolution.
+- `src/executable.mjs`: agent lookup on PATH, Windows command shim resolution, and the agent process lifecycle with signal forwarding.
 - `src/claude.mjs`: Claude Code launch arguments, inline settings, and child environment cleanup.
-- `src/omp.mjs`: OMP authentication/version gates, process arguments, signal forwarding, and process-local extension loading.
+- `src/omp.mjs`: OMP authentication/version gates, process arguments, and process-local extension loading.
 - `src/omp-skills.mjs`: read-only OMP skill discovery for the LEAN selector.
 - `src/serve.mjs`: `zgap serve`, the loopback forwarder that attaches the zgap credential for local-only clients.
 - `src/omp-provider-extension.mjs`: process-local OpenAI Codex and Anthropic transport/auth definitions.
@@ -60,7 +60,7 @@
 ## Windows
 
 - Find and start agents only through `src/executable.mjs`. Never spawn a `.cmd` file or build a `cmd.exe` command line for an agent: Bun refuses the first, and the second corrupts JSON and TOML arguments.
-- Do not send a signal to a child on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
+- Do not send a signal to an agent on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
 - Write credential and preference files only through `writePrivateJson` or its helpers in `src/credentials.mjs`, which wait for a reader that blocks the replacement.
 - Windows has no `lsof`. `src/sessions.mjs` finds open Codex sessions through the lock files that Codex holds.
 - Keep `install.sh` and `install.ps1` equivalent: change both when an install step changes.
@@ -76,7 +76,8 @@
 - Keep persistent launch-mode state in `src/preferences.mjs`.
 - Keep catalog validation and temporary-file lifecycle in `src/catalog.mjs`.
 - Keep Codex process arguments and child environment cleanup in `src/codex.mjs`.
-- Keep OMP launch gates, process arguments, and signal cleanup in `src/omp.mjs`; keep read-only skill discovery in `src/omp-skills.mjs`; keep proxy provider definitions and credential commands in `src/omp-provider-extension.mjs`; keep every version-specific workaround in `src/omp-provider-compat.mjs`.
+- Keep signal handling for agent processes in `superviseAgent` in `src/executable.mjs`; an agent module cleans up its own temporary files inside the function it passes there.
+- Keep OMP launch gates and process arguments in `src/omp.mjs`; keep read-only skill discovery in `src/omp-skills.mjs`; keep proxy provider definitions and credential commands in `src/omp-provider-extension.mjs`; keep every version-specific workaround in `src/omp-provider-compat.mjs`.
 - Keep menu rendering and keyboard handling in `src/tui/menu.mjs`; keep translations in `src/tui/locales/*.json`.
 - Keep the loopback forwarder in `src/serve.mjs`; it binds `127.0.0.1` only and never forwards a client's own credential.
 

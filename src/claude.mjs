@@ -1,18 +1,14 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
-import { findExecutable, launchCommand } from "./executable.mjs";
+import { findExecutable, superviseAgent } from "./executable.mjs";
 import { announceReplacedModel, listedClaudeModels, readClaudeSettings } from "./models.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
-const FORWARDED_SIGNALS = process.platform === "win32"
-  ? ["SIGINT", "SIGTERM"]
-  : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 const CLEARED_ENV = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AWS_API_KEY", "ANTHROPIC_AWS_BASE_URL",
   "ANTHROPIC_AWS_WORKSPACE_ID",
@@ -144,31 +140,9 @@ export async function runClaude(args, {
   dangerousMode = false,
   native = false,
 } = {}) {
-  let receivedSignal;
-  let child;
-  let handlersRemoved = false;
-  const signalHandlers = new Map();
-  const removeSignalHandlers = () => {
-    if (handlersRemoved) return;
-    handlersRemoved = true;
-    for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
-  };
-  for (const signal of FORWARDED_SIGNALS) {
-    const handler = () => {
-      if (receivedSignal) return;
-      receivedSignal = signal;
-      // A Windows console already sent Ctrl+C to the child, and kill() there ends it without cleanup.
-      if (process.platform !== "win32" && child?.exitCode == null) child?.kill(signal);
-    };
-    signalHandlers.set(signal, handler);
-    process.on(signal, handler);
-  }
   const env = { ...process.env };
-  const proxyArgs = [];
-  const abortIfSignaled = () => {
-    if (receivedSignal) throw new Error(`runClaude interrupted by ${receivedSignal}`);
-  };
-  try {
+  return superviseAgent("Claude", async ({ abortIfSignaled, launch }) => {
+    const proxyArgs = [];
     const claudePath = await resolveClaudeExecutable({ env, cwd });
     abortIfSignaled();
     // A native launch is the user's own Claude Code: its environment and settings stay untouched.
@@ -213,23 +187,12 @@ export async function runClaude(args, {
         env: { ...listedModels.env, ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
       }));
     }
-    const [command, commandArgs] = await launchCommand(claudePath, [
+    return launch(claudePath, [
       ...proxyArgs,
       ...(dangerousMode && !args.includes("--dangerously-skip-permissions")
         ? ["--dangerously-skip-permissions"]
         : []),
       ...args,
-    ], { env });
-    abortIfSignaled();
-    return await new Promise((resolve, reject) => {
-      child = spawn(command, commandArgs, { cwd, env, stdio: "inherit" });
-      child.once("error", (error) => reject(error.code === "ENOENT"
-        ? new Error("Claude CLI is not installed or not in PATH.")
-        : error));
-      child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
-    });
-  } finally {
-    removeSignalHandlers();
-    if (receivedSignal) process.kill(process.pid, receivedSignal);
-  }
+    ], { cwd, env });
+  });
 }

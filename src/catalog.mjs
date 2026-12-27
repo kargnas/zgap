@@ -1,10 +1,9 @@
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { credentialsPath, resolveAccessToken } from "./credentials.mjs";
 import { REQUEST_TIMEOUT_MS } from "./constants.mjs";
-import { findExecutable, launchCommand } from "./executable.mjs";
+import { captureOutput, findExecutable } from "./executable.mjs";
 
 export async function resolveCodexExecutable(options) {
   const codexPath = await findExecutable("codex", options);
@@ -12,21 +11,8 @@ export async function resolveCodexExecutable(options) {
   return codexPath;
 }
 
-async function runCapture(codexPath, args, env = process.env) {
-  const [command, commandArgs] = await launchCommand(codexPath, args, { env });
-  return new Promise((resolve, reject) => {
-    execFile(command, commandArgs, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(`Codex command failed (${args.join(" ")}): ${stderr.trim() || error.message}`));
-        return;
-      }
-      resolve(stdout);
-    });
-  });
-}
-
 export async function readCodexVersion(codexPath, env = process.env) {
-  const output = await runCapture(codexPath, ["--version"], env);
+  const output = await captureOutput("Codex", codexPath, ["--version"], { env });
   const match = output.match(/^\s*codex-cli\s+([^\s]+)\s*$/i);
   if (!match) throw new Error("Codex --version returned an invalid response.");
   return match[1];

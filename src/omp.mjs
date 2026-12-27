@@ -1,8 +1,7 @@
-import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
-import { findExecutable, launchCommand } from "./executable.mjs";
+import { captureOutput, findExecutable, superviseAgent } from "./executable.mjs";
 import {
   assertOmpLaunchArgs,
   assertOmpVersion,
@@ -17,9 +16,6 @@ const OMP_LEAN_ARGS = [
   "--no-title",
   "--tools=read,bash,edit,write",
 ];
-const FORWARDED_SIGNALS = process.platform === "win32"
-  ? ["SIGINT", "SIGTERM"]
-  : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
 export async function resolveOmpExecutable(options) {
   const ompPath = await findExecutable("omp", options);
@@ -33,13 +29,7 @@ export async function resolveOmpExecutable(options) {
 }
 
 export async function readOmpVersion(ompPath, env = process.env) {
-  const [command, commandArgs] = await launchCommand(ompPath, ["--version"], { env });
-  const output = await new Promise((resolve, reject) => {
-    execFile(command, commandArgs, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) reject(new Error(`OMP command failed (--version): ${stderr.trim() || error.message}`));
-      else resolve(stdout);
-    });
-  });
+  const output = await captureOutput("OMP", ompPath, ["--version"], { env });
   const match = output.match(/^\s*omp\/([^\s]+)\s*$/im);
   if (!match) throw new Error("OMP 18.0.3 or newer is required; --version returned an invalid response.");
   return match[1];
@@ -71,30 +61,7 @@ export async function runOmp(launchArgs, {
       return [arg];
     })
     : [];
-  let receivedSignal;
-  let child;
-  let handlersRemoved = false;
-  const signalHandlers = new Map();
-  const removeSignalHandlers = () => {
-    if (handlersRemoved) return;
-    handlersRemoved = true;
-    for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
-  };
-  for (const signal of FORWARDED_SIGNALS) {
-    const handler = () => {
-      if (receivedSignal) return;
-      receivedSignal = signal;
-      // A Windows console already sent Ctrl+C to the child, and kill() there ends it without cleanup.
-      if (process.platform !== "win32" && child?.exitCode == null) child?.kill(signal);
-    };
-    signalHandlers.set(signal, handler);
-    process.on(signal, handler);
-  }
-  const abortIfSignaled = () => {
-    if (receivedSignal) throw new Error(`runOmp interrupted by ${receivedSignal}`);
-  };
-
-  try {
+  return superviseAgent("OMP", async ({ abortIfSignaled, launch }) => {
     // ZGAP_RUNTIME: the provider extension runs inside OMP, whose `process.execPath` is
     // the OMP single-file binary, so it cannot derive a script runtime for the key command.
     // OMP_SKIP_SETUP: the extension already supplies credentials and the model catalog, so
@@ -123,24 +90,13 @@ export async function runOmp(launchArgs, {
       // This random flag exists only if this exact extension loaded; otherwise OMP's second parse rejects it.
       proxyArgs.push("-e", OMP_EXTENSION_FILE, createOmpProviderHandshakeArgument());
     }
-    const [command, commandArgs] = await launchCommand(ompPath, [
+    return launch(ompPath, [
       ...proxyArgs,
       ...(dangerousMode && !args.includes("--auto-approve") && !args.includes("--approval-mode") && !args.some((arg) => arg.startsWith("--approval-mode="))
         ? ["--auto-approve"]
         : []),
       ...leanArgs,
       ...args,
-    ], { env });
-    abortIfSignaled();
-    return await new Promise((resolve, reject) => {
-      child = spawn(command, commandArgs, { cwd, env, stdio: "inherit" });
-      child.once("error", (error) => reject(error.code === "ENOENT"
-        ? new Error("OMP CLI is not installed or not in PATH.")
-        : error));
-      child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
-    });
-  } finally {
-    removeSignalHandlers();
-    if (receivedSignal) process.kill(process.pid, receivedSignal);
-  }
+    ], { cwd, env });
+  });
 }
