@@ -1,9 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { access, realpath, stat } from "node:fs/promises";
-import { constants as fsConstants, realpathSync } from "node:fs";
-import path from "node:path";
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
+import { findExecutable } from "./executable.mjs";
 import {
   assertOmpLaunchArgs,
   assertOmpVersion,
@@ -22,24 +21,12 @@ const FORWARDED_SIGNALS = process.platform === "win32"
   ? ["SIGINT", "SIGTERM"]
   : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
-async function executable(pathname) {
-  try {
-    await access(pathname, fsConstants.X_OK);
-    return (await stat(pathname)).isFile();
-  } catch {
-    return false;
+export async function resolveOmpExecutable(options) {
+  const ompPath = await findExecutable("omp", options);
+  if (!ompPath) {
+    throw new Error("OMP CLI is not installed or not in PATH. Install it with:\n  curl -fsSL https://omp.sh/install | sh");
   }
-}
-
-export async function resolveOmpExecutable({ env = process.env, cwd = process.cwd() } = {}) {
-  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-  for (const entry of (env.PATH ?? "").split(path.delimiter)) {
-    for (const suffix of suffixes) {
-      const candidate = path.resolve(cwd, entry || ".", `omp${suffix}`);
-      if (await executable(candidate)) return realpath(candidate);
-    }
-  }
-  throw new Error("OMP CLI is not installed or not in PATH. Install it with:\n  curl -fsSL https://omp.sh/install | sh");
+  return ompPath;
 }
 
 export async function readOmpVersion(ompPath, env = process.env) {

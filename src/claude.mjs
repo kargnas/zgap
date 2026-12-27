@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { access, readFile, realpath, stat } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
+import { findExecutable } from "./executable.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
@@ -73,24 +73,10 @@ function claudeSettingsEnv(origin, requestHeaders, modelAliases) {
   };
 }
 
-async function executable(pathname) {
-  try {
-    await access(pathname, fsConstants.X_OK);
-    return (await stat(pathname)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export async function resolveClaudeExecutable({ env = process.env, cwd = process.cwd() } = {}) {
-  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-  for (const entry of (env.PATH ?? "").split(path.delimiter)) {
-    for (const suffix of suffixes) {
-      const candidate = path.resolve(cwd, entry || ".", `claude${suffix}`);
-      if (await executable(candidate)) return realpath(candidate);
-    }
-  }
-  throw new Error("Claude CLI is not installed or not in PATH.");
+export async function resolveClaudeExecutable(options) {
+  const claudePath = await findExecutable("claude", options);
+  if (!claudePath) throw new Error("Claude CLI is not installed or not in PATH.");
+  return claudePath;
 }
 
 function shellQuote(value) {
