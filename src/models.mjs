@@ -12,11 +12,15 @@ function withoutContextSize(model) {
   return model.replace(/\[[^\]]*\]$/, "");
 }
 
-function sameModel(saved, listed) {
+function findListed(name, listed) {
+  return listed.find((id) => withoutContextSize(id) === withoutContextSize(name));
+}
+
+function findSameModel(saved, listed) {
   const parts = withoutContextSize(saved).split("/");
   for (const index of parts.keys()) {
     const suffix = parts.slice(index).join("/");
-    const match = listed.find((id) => withoutContextSize(id) === suffix || withoutContextSize(id).endsWith(`/${suffix}`));
+    const match = findListed(suffix, listed) ?? listed.find((id) => withoutContextSize(id).endsWith(`/${suffix}`));
     if (match) return match;
   }
   return undefined;
@@ -24,10 +28,9 @@ function sameModel(saved, listed) {
 
 // Programs such as magpie save their own model names in an agent's settings, for example
 // `provider/vendor/model`, while the proxy lists that model without the leading parts.
-// Returns null when the proxy lists the name as it is.
 export function replaceUnlistedModel(saved, listed) {
-  const same = sameModel(saved, listed);
-  if (same && withoutContextSize(same) === withoutContextSize(saved)) return null;
+  if (findListed(saved, listed)) return null;
+  const same = findSameModel(saved, listed);
   return { saved, model: same ?? listed[0], same: same !== undefined };
 }
 

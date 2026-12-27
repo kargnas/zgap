@@ -15,6 +15,11 @@ test("목록에 없는 모델은 앞의 provider 이름을 뗀 같은 모델을 
     ["gpt-retired", "gpt-a", false],
   ]) assert.deepEqual(replaceUnlistedModel(saved, codex), { saved, model, same });
 
+  // Another provider can list a model with the same name first.
+  const mixed = ["vendor/gpt-b", "gpt-b"];
+  assert.equal(replaceUnlistedModel("gpt-b", mixed), null);
+  assert.equal(replaceUnlistedModel("group/gpt-b", mixed).model, "gpt-b");
+
   const claude = ["claude-opus-5[1m]", "claude-openai/gpt-b[1m]"];
   assert.equal(replaceUnlistedModel("claude-openai/gpt-b", claude), null);
   assert.equal(replaceUnlistedModel("magpie/anthropic/claude-opus-5[1m]", claude).model, "claude-opus-5[1m]");
