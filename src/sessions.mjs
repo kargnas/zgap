@@ -550,8 +550,8 @@ export async function listSessions(options = {}) {
   let codexRecords = [];
   let claudeRecords = [];
   let ompRecords = [];
-  let activePaths = new Set();
-  let activeIds = new Set();
+  // Holds the rollout paths of the sessions in use, or on Windows their ids.
+  let active = new Set();
   // Partial emits reuse normalized objects so the TUI's per-session detail cache stays warm across updates.
   const normalizedCache = new WeakMap();
   const normalizeAny = (record, agent) => {
@@ -567,10 +567,8 @@ export async function listSessions(options = {}) {
       ...ompRecords.map((record) => normalizeAny(record, "omp")).filter(Boolean),
     ];
     const visible = filterSessions(values, { scope, cwd, roots });
-    const normalizedActivePaths = new Set([...activePaths].map((pathname) => path.resolve(pathname)));
     for (const session of visible) {
-      const pathname = session.previewLocator?.type === "jsonl" ? session.previewLocator.path : "";
-      if (activeIds.has(session.id) || (pathname && normalizedActivePaths.has(path.resolve(pathname)))) session.active = true;
+      if (active.has(session.id) || active.has(session.previewLocator?.path)) session.active = true;
     }
     return visible.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   };
@@ -616,14 +614,13 @@ export async function listSessions(options = {}) {
     })(),
     (async () => {
       try {
-        if (process.platform === "win32") activeIds = await readLockedCodexSessionIds(codexHome);
-        activePaths = options.readActiveSessionPaths
-          ? await options.readActiveSessionPaths()
-          : options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir
-            ? new Set()
-            : await readActiveSessionPaths();
+        if (options.readActiveSessionPaths) active = await options.readActiveSessionPaths();
+        else if (process.platform === "win32") active = await readLockedCodexSessionIds(codexHome);
+        else if (!(options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir)) {
+          active = await readActiveSessionPaths();
+        }
       } catch {
-        activePaths = new Set();
+        active = new Set();
       }
       emitNow();
     })(),

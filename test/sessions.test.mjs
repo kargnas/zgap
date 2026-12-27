@@ -159,7 +159,7 @@ test("listSessions reads Codex sqlite and Claude index records", async (t) => {
 });
 
 test("listSessions는 열린 JSONL과 일치하는 세션만 실행 중으로 표시한다", async () => {
-  const activePath = "/sessions/active.jsonl";
+  const activePath = path.resolve("/sessions/active.jsonl");
   const result = await sessions.listSessions({
     cwd: "/repo",
     repositoryRoots: ["/repo"],
