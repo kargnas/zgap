@@ -12,8 +12,8 @@ function withoutContextSize(model) {
   return model.replace(/\[[^\]]*\]$/, "");
 }
 
-function sameModel(name, listed) {
-  const parts = withoutContextSize(name).split("/");
+function sameModel(saved, listed) {
+  const parts = withoutContextSize(saved).split("/");
   for (const index of parts.keys()) {
     const suffix = parts.slice(index).join("/");
     const match = listed.find((id) => withoutContextSize(id) === suffix || withoutContextSize(id).endsWith(`/${suffix}`));
@@ -25,14 +25,14 @@ function sameModel(name, listed) {
 // Programs such as magpie save their own model names in an agent's settings, for example
 // `provider/vendor/model`, while the proxy lists that model without the leading parts.
 // Returns null when the proxy lists the name as it is.
-export function replaceUnlistedModel(name, listed) {
-  const same = sameModel(name, listed);
-  if (same && withoutContextSize(same) === withoutContextSize(name)) return null;
-  return { model: same ?? listed[0], same: same !== undefined };
+export function replaceUnlistedModel(saved, listed) {
+  const same = sameModel(saved, listed);
+  if (same && withoutContextSize(same) === withoutContextSize(saved)) return null;
+  return { saved, model: same ?? listed[0], same: same !== undefined };
 }
 
-export async function announceReplacedModel(agent, name, { model, same }) {
-  console.error(`zgap: Your ${agent} settings use the model "${name}", which the proxy does not list. Starting with "${model}".`);
+export async function announceReplacedModel(agent, { saved, model, same }) {
+  console.error(`zgap: Your ${agent} settings use the model "${saved}", which the proxy does not list. Starting with "${model}".`);
   // The agent's full-screen UI covers this line at once, so a different model stays readable first.
   if (!same && process.stdin.isTTY && process.stderr.isTTY) await delay(NOTICE_MS);
 }
@@ -56,20 +56,24 @@ function projectDirectories(cwd) {
   }
 }
 
-function argumentValue(args, names) {
-  const index = args.findIndex((arg) => names.includes(arg) || names.some((name) => arg.startsWith(`${name}=`)));
-  if (index < 0) return undefined;
-  return names.includes(args[index]) ? args[index + 1] : args[index].slice(args[index].indexOf("=") + 1);
+// Reads every form that Codex accepts: `-m x`, `-mx`, `-m=x`, `--model x`, and `--model=x`.
+function optionValues(args, short, long) {
+  return args.flatMap((arg, index) => {
+    if (arg === short || arg === long) return [args[index + 1]];
+    if (arg.startsWith(`${long}=`)) return [arg.slice(long.length + 1)];
+    if (arg.startsWith(short)) return [arg.slice(short.length).replace(/^=/, "")];
+    return [];
+  });
 }
 
-export async function configuredCodexModel(args, { cwd, home = os.homedir() }) {
-  const chosen = args.some((arg, index) => /^(?:-m|--model(?:=|$))/.test(arg)
-    || /^(?:-c=?|--config=)model\s*=/.test(arg)
-    || (["-c", "--config"].includes(args[index - 1]) && /^model\s*=/.test(arg)));
+// Returns undefined when the caller chose a model or no settings file names one.
+export async function savedCodexModel(args, { cwd, home = os.homedir() }) {
+  const chosen = optionValues(args, "-m", "--model").length > 0
+    || optionValues(args, "-c", "--config").some((override) => /^model\s*=/.test(override));
   if (chosen) return undefined;
   const codexHome = path.join(home, ".codex");
   const userConfig = path.join(codexHome, "config.toml");
-  const profile = argumentValue(args, ["-p", "--profile"]);
+  const [profile] = optionValues(args, "-p", "--profile");
   // Codex gives the closest project file precedence over the profile and the user's own file.
   for (const pathname of [
     ...projectDirectories(cwd).map((directory) => path.join(directory, ".codex", "config.toml")).filter((file) => file !== userConfig),
@@ -83,36 +87,31 @@ export async function configuredCodexModel(args, { cwd, home = os.homedir() }) {
   return undefined;
 }
 
-// Later files take precedence, as in Claude Code.
-export async function readClaudeSettings({ cwd, home = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude") }) {
+// Later files take precedence, and their `env` overrides the process environment, as in Claude Code.
+export async function readClaudeSettings({ cwd, env }) {
   const settings = await Promise.all([
-    path.join(home, "settings.json"),
+    path.join(env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"), "settings.json"),
     path.join(cwd, ".claude", "settings.json"),
     path.join(cwd, ".claude", "settings.local.json"),
   ].map((pathname) => readSettings(pathname, JSON.parse)));
-  return { ...Object.assign({}, ...settings), env: Object.assign({}, ...settings.map((value) => value?.env)) };
+  return { ...Object.assign({}, ...settings), env: Object.assign({}, env, ...settings.map((value) => value?.env)) };
 }
 
-// Claude Code resolves its own names such as `opus` itself, and those never contain a slash.
-function replaceProviderModel(name, listed) {
-  return typeof name === "string" && name.includes("/") ? replaceUnlistedModel(name, listed) : null;
-}
-
-// Returns the settings that keep another provider's model names away from the proxy.
-export function listedClaudeModels(saved, { env, modelChosen, listed }) {
+// Returns the settings that keep another provider's model names away from the proxy, and the
+// replacement of the main model when there is one.
+export function listedClaudeModels({ model, advisorModel, env }, { modelChosen, listed }) {
+  // Claude Code resolves its own names such as `opus` itself, and those never contain a slash.
+  const replace = (saved) => (typeof saved === "string" && saved.includes("/") ? replaceUnlistedModel(saved, listed) : null);
   const settings = { env: {} };
   for (const name of CLAUDE_HELPER_MODELS) {
-    const replacement = replaceProviderModel(saved.env[name] ?? env[name], listed);
+    const helper = replace(env[name]);
     // An empty value returns the choice to Claude Code.
-    if (replacement) settings.env[name] = replacement.same ? replacement.model : "";
+    if (helper) settings.env[name] = helper.same ? helper.model : "";
   }
-  const advisor = replaceProviderModel(saved.advisorModel, listed);
+  const advisor = replace(advisorModel);
   if (advisor?.same) settings.advisorModel = advisor.model;
-  if (modelChosen) return { settings };
-  const fromEnv = saved.env.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL;
-  const configured = fromEnv || saved.model;
-  const replacement = replaceProviderModel(configured, listed);
-  if (replacement && fromEnv) settings.env.ANTHROPIC_MODEL = replacement.model;
+  const replacement = modelChosen ? null : replace(env.ANTHROPIC_MODEL || model);
+  if (replacement && env.ANTHROPIC_MODEL) settings.env.ANTHROPIC_MODEL = replacement.model;
   else if (replacement) settings.model = replacement.model;
-  return { configured, replacement, settings };
+  return { replacement, settings };
 }

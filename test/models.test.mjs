@@ -3,20 +3,22 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "./harness.mjs";
-import { configuredCodexModel, listedClaudeModels, readClaudeSettings, replaceUnlistedModel } from "../src/models.mjs";
+import { listedClaudeModels, readClaudeSettings, replaceUnlistedModel, savedCodexModel } from "../src/models.mjs";
 
 test("목록에 없는 모델은 앞의 provider 이름을 뗀 같은 모델을 먼저 찾고 없으면 첫 모델을 쓴다", () => {
   const codex = ["gpt-a", "gpt-b", "vendor/vendor/gpt-b"];
   assert.equal(replaceUnlistedModel("gpt-b", codex), null);
-  assert.deepEqual(replaceUnlistedModel("group/gpt-b", codex), { model: "gpt-b", same: true });
-  assert.deepEqual(replaceUnlistedModel("magpie/openai/gpt-b", codex), { model: "gpt-b", same: true });
-  assert.deepEqual(replaceUnlistedModel("magpie/vendor/vendor/gpt-b", codex), { model: "vendor/vendor/gpt-b", same: true });
-  assert.deepEqual(replaceUnlistedModel("gpt-retired", codex), { model: "gpt-a", same: false });
+  for (const [saved, model, same] of [
+    ["group/gpt-b", "gpt-b", true],
+    ["magpie/openai/gpt-b", "gpt-b", true],
+    ["magpie/vendor/vendor/gpt-b", "vendor/vendor/gpt-b", true],
+    ["gpt-retired", "gpt-a", false],
+  ]) assert.deepEqual(replaceUnlistedModel(saved, codex), { saved, model, same });
 
   const claude = ["claude-opus-5[1m]", "claude-openai/gpt-b[1m]"];
   assert.equal(replaceUnlistedModel("claude-openai/gpt-b", claude), null);
-  assert.deepEqual(replaceUnlistedModel("magpie/anthropic/claude-opus-5[1m]", claude), { model: "claude-opus-5[1m]", same: true });
-  assert.deepEqual(replaceUnlistedModel("group/gpt-b", claude), { model: "claude-openai/gpt-b[1m]", same: true });
+  assert.equal(replaceUnlistedModel("magpie/anthropic/claude-opus-5[1m]", claude).model, "claude-opus-5[1m]");
+  assert.equal(replaceUnlistedModel("group/gpt-b", claude).model, "claude-openai/gpt-b[1m]");
 });
 
 async function settingsFixture(t, agent) {
@@ -31,14 +33,15 @@ async function settingsFixture(t, agent) {
 
 test("Codex 설정의 모델은 프로젝트, profile, 사용자 순서로 읽고 직접 고른 모델에는 관여하지 않는다", async (t) => {
   const { home, cwd } = await settingsFixture(t, ".codex");
-  const read = (...args) => configuredCodexModel(args, { cwd, home });
+  const read = (...args) => savedCodexModel(args, { cwd, home });
   assert.equal(await read(), undefined);
   await writeFile(path.join(home, ".codex", "config.toml"), 'model = "user"\n');
   await writeFile(path.join(home, ".codex", "work.config.toml"), 'model = "profile"\n');
   assert.equal(await read("exec"), "user");
-  assert.equal(await read("--profile", "work"), "profile");
-  assert.equal(await read("--profile=work"), "profile");
-  for (const args of [["-m", "x"], ["exec", "--model=x"], ["-c", 'model="x"'], ["--config=model=x"]]) {
+  for (const args of [["--profile", "work"], ["--profile=work"], ["-pwork"]]) {
+    assert.equal(await read(...args), "profile", args.join(" "));
+  }
+  for (const args of [["-m", "x"], ["-mx"], ["exec", "--model=x"], ["-c", 'model="x"'], ["-cmodel=x"], ["--config=model=x"]]) {
     assert.equal(await read(...args), undefined, args.join(" "));
   }
   assert.equal(await read("-c", "model_reasoning_effort=low"), "user");
@@ -46,9 +49,9 @@ test("Codex 설정의 모델은 프로젝트, profile, 사용자 순서로 읽�
   assert.equal(await read("--profile", "work"), "project");
   const nested = path.join(cwd, "src", "deep");
   await mkdir(nested, { recursive: true });
-  assert.equal(await configuredCodexModel([], { cwd: nested, home }), "user");
+  assert.equal(await savedCodexModel([], { cwd: nested, home }), "user");
   await mkdir(path.join(cwd, ".git"));
-  assert.equal(await configuredCodexModel([], { cwd: nested, home }), "project");
+  assert.equal(await savedCodexModel([], { cwd: nested, home }), "project");
   await writeFile(path.join(cwd, ".codex", "config.toml"), "model = broken\n");
   assert.equal(await read(), "user");
 });
@@ -56,9 +59,9 @@ test("Codex 설정의 모델은 프로젝트, profile, 사용자 순서로 읽�
 test("Claude 설정에서는 다른 provider의 이름만 바꾸고 Claude Code의 이름과 직접 고른 모델은 그대로 둔다", async (t) => {
   const { home, cwd } = await settingsFixture(t, ".claude");
   const listed = ["claude-opus-5[1m]", "claude-haiku-5[1m]"];
-  const resolve = async (options = {}) => listedClaudeModels(
-    await readClaudeSettings({ cwd, home: path.join(home, ".claude") }),
-    { env: {}, modelChosen: false, listed, ...options },
+  const resolve = async ({ env = {}, modelChosen = false } = {}) => listedClaudeModels(
+    await readClaudeSettings({ cwd, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude"), ...env } }),
+    { modelChosen, listed },
   );
   const save = (directory, file, value) => writeFile(path.join(directory, ".claude", file), JSON.stringify(value));
 

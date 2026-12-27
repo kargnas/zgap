@@ -167,12 +167,11 @@ export async function runClaude(args, {
         cwd,
         sessionId: resumeSessionId(args),
       }));
-      const { configured, replacement, settings: listedModels } = listedClaudeModels(await readClaudeSettings({ cwd }), {
-        env,
+      const { replacement, settings: listedModels } = listedClaudeModels(await readClaudeSettings({ cwd, env }), {
         modelChosen: Boolean(extracted.settings.model) || args.some((arg) => /^--model(?:=|$)/.test(arg)),
         listed: models.map(({ id }) => id),
       });
-      if (replacement) await announceReplacedModel("Claude Code", configured, replacement);
+      if (replacement) await announceReplacedModel("Claude Code", replacement);
       env.ANTHROPIC_BASE_URL = origin;
       Object.assign(env, modelAliases);
       env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1";

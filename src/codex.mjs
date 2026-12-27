@@ -4,7 +4,7 @@ import { CODEX_PROVIDER_ID, ORIGIN } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir } from "./credentials.mjs";
 import { createEphemeralCatalog, removeEphemeralCatalog, resolveCodexExecutable } from "./catalog.mjs";
 import { superviseAgent } from "./executable.mjs";
-import { announceReplacedModel, configuredCodexModel, replaceUnlistedModel } from "./models.mjs";
+import { announceReplacedModel, replaceUnlistedModel, savedCodexModel } from "./models.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
@@ -61,11 +61,11 @@ export async function runCodex(args, {
           "-c",
           `model_catalog_json=${JSON.stringify(ephemeral.target)}`,
         );
-        const configured = await configuredCodexModel(args, { cwd });
-        const replacement = configured && replaceUnlistedModel(configured, ephemeral.catalog.models.map(({ slug }) => slug));
+        const saved = await savedCodexModel(args, { cwd });
+        const replacement = saved && replaceUnlistedModel(saved, ephemeral.catalog.models.map(({ slug }) => slug));
         if (replacement) {
           proxyArgs.push("-c", `model=${JSON.stringify(replacement.model)}`);
-          await announceReplacedModel("Codex", configured, replacement);
+          await announceReplacedModel("Codex", replacement);
         }
       }
       return await launch(codexPath, [
