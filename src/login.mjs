@@ -20,7 +20,7 @@ import { readSystemInfo } from "./system-info.mjs";
 
 const BROWSER_COMMANDS = {
   darwin: ["open"],
-  // cmd.exe `start` would cut the URL at its first `&`, so Windows opens it without a shell.
+  // A Windows shell splits the URL at `&`, and this passes it whole.
   win32: ["rundll32", "url.dll,FileProtocolHandler"],
 };
 

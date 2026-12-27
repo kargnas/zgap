@@ -1,4 +1,3 @@
-# Usage: irm https://raw.githubusercontent.com/kargnas/zgap/main/install.ps1 | iex
 # The script block keeps these settings out of the PowerShell session that runs `iex`.
 & {
   $ErrorActionPreference = 'Stop'

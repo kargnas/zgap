@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "./harness.mjs";
-import { listedClaudeModels, readClaudeSettings, replaceUnlistedModel, savedCodexModel } from "../src/models.mjs";
+import { readClaudeSettings, replaceUnlistedClaudeModels, replaceUnlistedModel, savedCodexModel } from "../src/models.mjs";
 
 test("목록에 없는 모델은 앞의 provider 이름을 뗀 같은 모델을 먼저 찾고 없으면 첫 모델을 쓴다", () => {
   const codex = ["gpt-a", "gpt-b", "vendor/vendor/gpt-b"];
@@ -64,7 +64,7 @@ test("Codex 설정의 모델은 프로젝트, profile, 사용자 순서로 읽�
 test("Claude 설정에서는 다른 provider의 이름만 바꾸고 Claude Code의 이름과 직접 고른 모델은 그대로 둔다", async (t) => {
   const { home, cwd } = await settingsFixture(t, ".claude");
   const listed = ["claude-opus-5[1m]", "claude-haiku-5[1m]"];
-  const resolve = async ({ env = {}, modelChosen = false } = {}) => listedClaudeModels(
+  const resolve = async ({ env = {}, modelChosen = false } = {}) => replaceUnlistedClaudeModels(
     await readClaudeSettings({ cwd, env: { CLAUDE_CONFIG_DIR: path.join(home, ".claude"), ...env } }),
     { modelChosen, listed },
   );

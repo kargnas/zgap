@@ -550,8 +550,7 @@ export async function listSessions(options = {}) {
   let codexRecords = [];
   let claudeRecords = [];
   let ompRecords = [];
-  // Holds the rollout paths of the sessions in use, or on Windows their ids.
-  let active = new Set();
+  let isActive = () => false;
   // Partial emits reuse normalized objects so the TUI's per-session detail cache stays warm across updates.
   const normalizedCache = new WeakMap();
   const normalizeAny = (record, agent) => {
@@ -568,7 +567,7 @@ export async function listSessions(options = {}) {
     ];
     const visible = filterSessions(values, { scope, cwd, roots });
     for (const session of visible) {
-      if (active.has(session.id) || active.has(session.previewLocator?.path)) session.active = true;
+      if (isActive(session)) session.active = true;
     }
     return visible.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   };
@@ -614,13 +613,17 @@ export async function listSessions(options = {}) {
     })(),
     (async () => {
       try {
-        if (options.readActiveSessionPaths) active = await options.readActiveSessionPaths();
-        else if (process.platform === "win32") active = await readLockedCodexSessionIds(codexHome);
-        else if (!(options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir)) {
-          active = await readActiveSessionPaths();
+        const customSource = options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir;
+        const readPaths = options.readActiveSessionPaths ?? (customSource ? null : readActiveSessionPaths);
+        if (process.platform === "win32" && !options.readActiveSessionPaths) {
+          const ids = await readLockedCodexSessionIds(codexHome);
+          isActive = (session) => ids.has(session.id);
+        } else if (readPaths) {
+          const paths = await readPaths();
+          isActive = (session) => paths.has(session.previewLocator?.path);
         }
       } catch {
-        active = new Set();
+        isActive = () => false;
       }
       emitNow();
     })(),

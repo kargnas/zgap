@@ -23,7 +23,6 @@ const skipped = (name) => bunTest.skip(name, () => {});
 export const posixTest = onWindows ? skipped : test;
 export const windowsTest = onWindows ? test : skipped;
 
-// Installs a Node script as an agent command. Windows gets the .cmd shim that npm would create.
 export async function installFakeAgent(directory, name, source) {
   if (!onWindows) {
     const file = path.join(directory, name);
@@ -37,7 +36,6 @@ export async function installFakeAgent(directory, name, source) {
   return shim;
 }
 
-// The TUI reads its locale files before it draws, which takes longer than a fixed delay on a slow machine.
 export async function untilMounted({ renderer }) {
   const deadline = Date.now() + 5_000;
   while (!renderer.isDestroyed && renderer.root.getChildrenCount() === 0 && Date.now() < deadline) await delay(5);

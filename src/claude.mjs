@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
 import { findExecutable, superviseAgent } from "./executable.mjs";
-import { announceReplacedModel, listedClaudeModels, readClaudeSettings } from "./models.mjs";
+import { announceReplacedModel, readClaudeSettings, replaceUnlistedClaudeModels } from "./models.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
@@ -167,7 +167,7 @@ export async function runClaude(args, {
         cwd,
         sessionId: resumeSessionId(args),
       }));
-      const { replacement, settings: listedModels } = listedClaudeModels(await readClaudeSettings({ cwd, env }), {
+      const { replacement, settings: replacedModels } = replaceUnlistedClaudeModels(await readClaudeSettings({ cwd, env }), {
         modelChosen: Boolean(extracted.settings.model) || args.some((arg) => /^--model(?:=|$)/.test(arg)),
         listed: models.map(({ id }) => id),
       });
@@ -180,10 +180,10 @@ export async function runClaude(args, {
       // SDK callers supply hooks and permissions here; only proxy-owned settings take precedence.
       proxyArgs.push("--settings", JSON.stringify({
         modelPicker: GATEWAY_MODEL_PICKER,
-        ...listedModels,
+        ...replacedModels,
         ...extracted.settings,
         apiKeyHelper: apiKeyHelper(credentialsPath(configDir)),
-        env: { ...listedModels.env, ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
+        env: { ...replacedModels.env, ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
       }));
     }
     return launch(claudePath, [

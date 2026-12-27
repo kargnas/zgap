@@ -3,7 +3,7 @@ import { access, readFile, realpath, stat } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 
-const FORWARDED_SIGNALS = process.platform === "win32"
+const HANDLED_SIGNALS = process.platform === "win32"
   ? ["SIGINT", "SIGTERM"]
   : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 
@@ -61,8 +61,6 @@ export async function captureOutput(name, executablePath, args, { env = process.
   });
 }
 
-// Passes a signal that stops zgap on to the agent, and ends zgap with the same signal once `run`
-// has finished its own cleanup.
 export async function superviseAgent(name, run) {
   let receivedSignal;
   let child;
@@ -87,11 +85,11 @@ export async function superviseAgent(name, run) {
     });
   };
 
-  for (const signal of FORWARDED_SIGNALS) process.on(signal, onSignal);
+  for (const signal of HANDLED_SIGNALS) process.on(signal, onSignal);
   try {
     return await run({ abortIfSignaled, launch });
   } finally {
-    for (const signal of FORWARDED_SIGNALS) process.removeListener(signal, onSignal);
+    for (const signal of HANDLED_SIGNALS) process.removeListener(signal, onSignal);
     if (receivedSignal) process.kill(process.pid, receivedSignal);
   }
 }

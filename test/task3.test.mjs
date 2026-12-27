@@ -1662,7 +1662,6 @@ Get-Content -Raw '${path.join(repoDir, "install.ps1")}' | Invoke-Expression
     if (bunInstalled) await assert.rejects(readFile(path.join(root, "requested")), { code: "ENOENT" });
     else assert.equal((await readFile(path.join(root, "requested"), "utf8")).trim(), "https://bun.com/install.ps1");
     assert.ok(stdout.includes(`${path.join(bunInstall, "bin")} is not on your PATH yet`), stdout);
-    // The caller's session must keep its own error handling after \`iex\`.
-    assert.ok(stdout.includes("preference=Continue"), stdout);
+    assert.ok(stdout.includes("preference=Continue"), `the caller's session lost its own error handling:\n${stdout}`);
   });
 }

@@ -5,7 +5,6 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const NOTICE_MS = 2_000;
-// Claude Code uses these for background requests and subagents, next to the main model.
 const CLAUDE_HELPER_MODELS = ["ANTHROPIC_SMALL_FAST_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL"];
 
 function withoutContextSize(model) {
@@ -59,7 +58,6 @@ function projectDirectories(cwd) {
   }
 }
 
-// Reads every form that Codex accepts: `-m x`, `-mx`, `-m=x`, `--model x`, and `--model=x`.
 function optionValues(args, short, long) {
   return args.flatMap((arg, index) => {
     if (arg === short || arg === long) return [args[index + 1]];
@@ -69,7 +67,6 @@ function optionValues(args, short, long) {
   });
 }
 
-// Returns undefined when the caller chose a model or no settings file names one.
 export async function savedCodexModel(args, { cwd, home = os.homedir() }) {
   const chosen = optionValues(args, "-m", "--model").length > 0
     || optionValues(args, "-c", "--config").some((override) => /^model\s*=/.test(override));
@@ -100,9 +97,7 @@ export async function readClaudeSettings({ cwd, env }) {
   return { ...Object.assign({}, ...settings), env: Object.assign({}, env, ...settings.map((value) => value?.env)) };
 }
 
-// Returns the settings that keep another provider's model names away from the proxy, and the
-// replacement of the main model when there is one.
-export function listedClaudeModels({ model, advisorModel, env }, { modelChosen, listed }) {
+export function replaceUnlistedClaudeModels({ model, advisorModel, env }, { modelChosen, listed }) {
   // Claude Code resolves its own names such as `opus` itself, and those never contain a slash.
   const replace = (saved) => (typeof saved === "string" && saved.includes("/") ? replaceUnlistedModel(saved, listed) : null);
   const settings = { env: {} };
