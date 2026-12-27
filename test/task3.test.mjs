@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, rm, writeFile, mkdir, readdir } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, readFile, rm, writeFile, mkdir, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { test } from "./harness.mjs";
+import { posixTest, test, untilMounted, windowsTest } from "./harness.mjs";
 import { fileURLToPath } from "node:url";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,6 +16,7 @@ async function tempDir(t) {
 }
 
 async function flushMenu(setup) {
+  await untilMounted(setup);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await setup.renderOnce();
 }
@@ -335,14 +336,15 @@ test("Corner Map은 ready marker를 한국어로 표시한다", async (t) => {
   assert.equal(await resultPromise, 130);
 });
 
-test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", async () => {
+test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", async (t) => {
   const { main } = await import("../src/cli.mjs");
+  const configDir = await tempDir(t);
   let credentialRequest;
   let menuOptions;
 
   const result = await main({
     argv: [],
-    configDir: "/tmp/zgap-config",
+    configDir,
     credentialStateReader: async (options) => {
       credentialRequest = options;
       return "signed-in";
@@ -357,7 +359,7 @@ test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", 
   });
 
   assert.equal(result, 23);
-  assert.deepEqual(credentialRequest, { credentialFile: "/tmp/zgap-config/credentials.json" });
+  assert.deepEqual(credentialRequest, { credentialFile: path.join(configDir, "credentials.json") });
   assert.equal(menuOptions.credentialState, "signed-in");
   assert.equal(typeof menuOptions.actions.login, "function");
   assert.equal(typeof menuOptions.actions.codex, "function");
@@ -488,12 +490,13 @@ test("저장된 dangerous mode는 Codex와 Claude 직접 명령에 함께 적용
   ]);
 });
 
-test("sessions direct command는 현재 디렉터리의 browser를 연다", async () => {
+test("sessions direct command는 현재 디렉터리의 browser를 연다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let options;
 
   const result = await main({
     argv: ["resume"],
+    configDir: await tempDir(t),
     cwd: "/repo/worktree",
     sessionBrowser: async (value) => { options = value; return 12; },
   });
@@ -563,13 +566,14 @@ test("resume 명령은 로컬 네이티브 선택 시 native로 재개한다", a
   assert.deepEqual(calls, [{ args: ["--resume", "claude-id"], options: { configDir: "/config", native: true } }]);
 });
 
-test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", async () => {
+test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let menuCalls = 0;
   let browserCalls = 0;
 
   const result = await main({
     argv: [],
+    configDir: await tempDir(t),
     cwd: "/repo",
     credentialStateReader: async () => "signed-in",
     credentialReader: async () => ({ access_token: "invalid" }),
@@ -590,12 +594,13 @@ test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", asy
   assert.equal(browserCalls, 1);
 });
 
-test("start menu의 Resume가 quit하면 start menu를 다시 열지 않는다", async () => {
+test("start menu의 Resume가 quit하면 start menu를 다시 열지 않는다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let menuCalls = 0;
 
   const result = await main({
     argv: [],
+    configDir: await tempDir(t),
     credentialStateReader: async () => "signed-in",
     credentialReader: async () => ({ access_token: "invalid" }),
     startMenu: async ({ actions }) => {
@@ -1407,7 +1412,10 @@ test("Bun package dry-run contains runtime files only", async () => {
   const packedLines = output.split(/\r?\n/).filter((line) => line.startsWith("packed "));
   for (const file of [
     "bin/zgap.mjs",
+    "bin/zgap-claude.mjs",
+    "bin/zgap-codex.mjs",
     "install.sh",
+    "install.ps1",
     "src/cli.mjs",
     "src/sessions.mjs",
     "src/tui/menu.mjs",
@@ -1421,7 +1429,7 @@ test("Bun package dry-run contains runtime files only", async () => {
   }
 });
 
-test("installer removes an existing zgap link before installing the remote package", async (t) => {
+posixTest("installer removes an existing zgap link before installing the remote package", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const marker = path.join(root, "bun-args");
@@ -1446,7 +1454,7 @@ printf '%s\\n' "$@" >> ${marker}
   assert.equal((await readdir(root)).includes("zgap"), false);
 });
 
-test("installer installs Bun through the official curl command when Bun is absent", async (t) => {
+posixTest("installer installs Bun through the official curl command when Bun is absent", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const bunInstall = path.join(root, "bun-install");
@@ -1473,7 +1481,7 @@ chmod +x ${bunInstall}/bin/bun
   );
 });
 
-test("Ubuntu installer installs unzip with apt-get before Bun", async (t) => {
+posixTest("Ubuntu installer installs unzip with apt-get before Bun", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const aptArgs = path.join(root, "apt-args");
@@ -1512,7 +1520,7 @@ printf '#!/bin/sh\\nexit 0\\n' > ${bunInstall}/bin/bun
   assert.equal(await readFile(aptArgs, "utf8"), "update\ninstall\n-y\nunzip\n");
 });
 
-test("Ubuntu installer uses sudo for unzip when not running as root", async (t) => {
+posixTest("Ubuntu installer uses sudo for unzip when not running as root", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const sudoArgs = path.join(root, "sudo-args");
@@ -1554,7 +1562,7 @@ printf '#!/bin/sh\\nexit 0\\n' > ${bunInstall}/bin/bun
   assert.equal(await readFile(sudoArgs, "utf8"), "apt-get\nupdate\napt-get\ninstall\n-y\nunzip\n");
 });
 
-test("installer confirms zgap is ready when Bun's bin directory is already on PATH", async (t) => {
+posixTest("installer confirms zgap is ready when Bun's bin directory is already on PATH", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   await mkdir(fakeBin, { recursive: true });
@@ -1574,7 +1582,7 @@ test("installer confirms zgap is ready when Bun's bin directory is already on PA
   assert.equal(stdout.includes("is not on your PATH"), false, stdout);
 });
 
-test("installer explains the PATH step when Bun's bin directory is missing from PATH", async (t) => {
+posixTest("installer explains the PATH step when Bun's bin directory is missing from PATH", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const bunInstall = path.join(root, "bun-install");
@@ -1596,7 +1604,7 @@ test("installer explains the PATH step when Bun's bin directory is missing from 
   assert.ok(stdout.includes('  export PATH="$HOME/bun-install/bin:$PATH"'), stdout);
 });
 
-test("installer prints a fish snippet when the login shell is fish", async (t) => {
+posixTest("installer prints a fish snippet when the login shell is fish", async (t) => {
   const root = await tempDir(t);
   const fakeBin = path.join(root, "bin");
   const bunInstall = path.join(root, "bun-install");
@@ -1616,3 +1624,48 @@ test("installer prints a fish snippet when the login shell is fish", async (t) =
   assert.ok(stdout.includes("add this line to ~/.config/fish/config.fish:"), stdout);
   assert.ok(stdout.includes(`  fish_add_path "${bunInstall}/bin"`), stdout);
 });
+
+for (const bunInstalled of [true, false]) {
+  windowsTest(`PowerShell installer adds the remote package when Bun is ${bunInstalled ? "installed" : "absent"}`, async (t) => {
+    const root = await tempDir(t);
+    const bunInstall = path.join(root, "bun install");
+    const bunArgs = path.join(root, "bun-args");
+    await mkdir(path.join(bunInstall, "bin"), { recursive: true });
+    await mkdir(path.join(bunInstall, "install", "global"), { recursive: true });
+    await writeFile(path.join(bunInstall, "install", "global", "package.json"), '{"dependencies":{"zgap":"C:\\\\zgap"}}\n');
+    const fakeBun = path.join(root, "fake-bun.cmd");
+    await writeFile(fakeBun, `@echo %*>>"${bunArgs}"\r\n`);
+    const installedBun = path.join(bunInstall, "bin", "bun.cmd");
+    if (bunInstalled) await copyFile(fakeBun, installedBun);
+    // A function takes precedence over the cmdlet, so Bun's installer is replaced without network access.
+    const script = `function Invoke-RestMethod($Uri) { "Set-Content '${path.join(root, "requested")}' '$Uri'; Copy-Item '${fakeBun}' '${installedBun}'" }
+Get-Content -Raw '${path.join(repoDir, "install.ps1")}' | Invoke-Expression
+"preference=$ErrorActionPreference"`;
+    const system = process.env.SystemRoot;
+    const child = spawn(path.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+      "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"),
+    ], {
+      env: {
+        SystemRoot: system,
+        BUN_INSTALL: bunInstall,
+        PATH: [path.join(system, "System32"), ...(bunInstalled ? [path.join(bunInstall, "bin")] : [])].join(";"),
+        PATHEXT: ".EXE;.CMD",
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const [code] = await once(child, "exit");
+    assert.equal(code, 0, stderr);
+    assert.deepEqual((await readFile(bunArgs, "utf8")).trim().split(/\r?\n/), [
+      "remove -g zgap",
+      "add -g github:kargnas/zgap#main --force --no-cache --registry https://registry.npmjs.org",
+      "update -g zgap --force --no-cache --registry https://registry.npmjs.org",
+    ]);
+    if (bunInstalled) await assert.rejects(readFile(path.join(root, "requested")), { code: "ENOENT" });
+    else assert.equal((await readFile(path.join(root, "requested"), "utf8")).trim(), "https://bun.com/install.ps1");
+    assert.ok(stdout.includes(`${path.join(bunInstall, "bin")} is not on your PATH yet`), stdout);
+    assert.ok(stdout.includes("preference=Continue"), `the caller's session lost its own error handling:\n${stdout}`);
+  });
+}

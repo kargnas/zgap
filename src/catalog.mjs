@@ -1,46 +1,18 @@
-import { access, chmod, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { execFile } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { credentialsPath, resolveAccessToken } from "./credentials.mjs";
 import { REQUEST_TIMEOUT_MS } from "./constants.mjs";
+import { captureOutput, findExecutable } from "./executable.mjs";
 
-async function executable(pathname) {
-  try {
-    await access(pathname, fsConstants.X_OK);
-    return (await stat(pathname)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export async function resolveCodexExecutable({ env = process.env, cwd = process.cwd() } = {}) {
-  const pathEntries = (env.PATH ?? "").split(path.delimiter);
-  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-  for (const entry of pathEntries) {
-    for (const suffix of suffixes) {
-      const candidate = path.resolve(cwd, entry || ".", `codex${suffix}`);
-      if (await executable(candidate)) return realpath(candidate);
-    }
-  }
-  throw new Error("Codex CLI is not installed or not in PATH.");
-}
-
-async function runCapture(codexPath, args, env = process.env) {
-  return new Promise((resolve, reject) => {
-    execFile(codexPath, args, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(`Codex command failed (${args.join(" ")}): ${stderr.trim() || error.message}`));
-        return;
-      }
-      resolve(stdout);
-    });
-  });
+export async function resolveCodexExecutable(options) {
+  const codexPath = await findExecutable("codex", options);
+  if (!codexPath) throw new Error("Codex CLI is not installed or not in PATH.");
+  return codexPath;
 }
 
 export async function readCodexVersion(codexPath, env = process.env) {
-  const output = await runCapture(codexPath, ["--version"], env);
+  const output = await captureOutput("Codex", codexPath, ["--version"], { env });
   const match = output.match(/^\s*codex-cli\s+([^\s]+)\s*$/i);
   if (!match) throw new Error("Codex --version returned an invalid response.");
   return match[1];

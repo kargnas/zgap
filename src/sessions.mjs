@@ -136,6 +136,11 @@ async function readConversationPreview(pathname, { includeLatestAssistantLine = 
   return includeLatestAssistantLine ? { preview, latestAssistantLine } : preview;
 }
 
+// Codex on Windows records verbatim paths such as \\?\C:\repo, which never match the plain directory.
+function plainPath(value) {
+  return value.replace(/^\\\\\?\\(UNC\\)?/, (_prefix, unc) => (unc ? "\\\\" : ""));
+}
+
 function normalizeRecord(record, agent) {
   if (!record || typeof record !== "object") return null;
   const id = record.id ?? record.sessionId;
@@ -153,7 +158,7 @@ function normalizeRecord(record, agent) {
     agent,
     provider: agent === "codex" ? (typeof record.model_provider === "string" ? record.model_provider : null) : null,
     id,
-    cwd: path.resolve(cwd),
+    cwd: path.resolve(plainPath(cwd)),
     title,
     preview: normalizePreview(record.preview),
     updatedAt: asNumber(record.updatedAt ?? record.updated_at ?? record.modified ?? record.fileMtime ?? record.timestamp),
@@ -336,6 +341,25 @@ export async function readActiveSessionPaths(runLsof = execFileAsync) {
   return new Set(stdout.split("\n")
     .filter((line) => line.startsWith("n") && line.endsWith(".jsonl"))
     .map((line) => path.resolve(line.slice(1))));
+}
+
+// Windows has no lsof. Codex keeps an exclusive lock on one file per open session there, which makes
+// reading that file fail; a crashed Codex leaves the file behind without the lock.
+async function readLockedCodexSessionIds(codexHome) {
+  const directory = path.join(codexHome, "thread-writer-locks");
+  const names = (await readdir(directory).catch(() => [])).filter((name) => name.endsWith(".lock"));
+  const ids = await Promise.all(names.map(async (name) => {
+    const file = await open(path.join(directory, name)).catch(() => null);
+    try {
+      await file?.read(Buffer.alloc(1), 0, 1, 0);
+      return null;
+    } catch {
+      return path.basename(name, ".lock");
+    } finally {
+      await file?.close();
+    }
+  }));
+  return new Set(ids.filter(Boolean));
 }
 
 export async function convertCodexSessionProviders(selectedSessions, targetProvider, options = {}) {
@@ -526,7 +550,7 @@ export async function listSessions(options = {}) {
   let codexRecords = [];
   let claudeRecords = [];
   let ompRecords = [];
-  let activePaths = new Set();
+  let isActive = () => false;
   // Partial emits reuse normalized objects so the TUI's per-session detail cache stays warm across updates.
   const normalizedCache = new WeakMap();
   const normalizeAny = (record, agent) => {
@@ -542,10 +566,8 @@ export async function listSessions(options = {}) {
       ...ompRecords.map((record) => normalizeAny(record, "omp")).filter(Boolean),
     ];
     const visible = filterSessions(values, { scope, cwd, roots });
-    const normalizedActivePaths = new Set([...activePaths].map((pathname) => path.resolve(pathname)));
     for (const session of visible) {
-      const pathname = session.previewLocator?.type === "jsonl" ? session.previewLocator.path : "";
-      if (pathname && normalizedActivePaths.has(path.resolve(pathname))) session.active = true;
+      if (isActive(session)) session.active = true;
     }
     return visible.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   };
@@ -591,13 +613,17 @@ export async function listSessions(options = {}) {
     })(),
     (async () => {
       try {
-        activePaths = options.readActiveSessionPaths
-          ? await options.readActiveSessionPaths()
-          : options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir
-            ? new Set()
-            : await readActiveSessionPaths();
+        const customSource = options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir;
+        const readPaths = options.readActiveSessionPaths ?? (customSource ? null : readActiveSessionPaths);
+        if (process.platform === "win32" && !options.readActiveSessionPaths) {
+          const ids = await readLockedCodexSessionIds(codexHome);
+          isActive = (session) => ids.has(session.id);
+        } else if (readPaths) {
+          const paths = await readPaths();
+          isActive = (session) => paths.has(session.previewLocator?.path);
+        }
       } catch {
-        activePaths = new Set();
+        isActive = () => false;
       }
       emitNow();
     })(),

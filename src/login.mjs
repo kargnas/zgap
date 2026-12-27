@@ -18,10 +18,15 @@ import {
 } from "./credentials.mjs";
 import { readSystemInfo } from "./system-info.mjs";
 
+const BROWSER_COMMANDS = {
+  darwin: ["open"],
+  // A Windows shell splits the URL at `&`, and this passes it whole.
+  win32: ["rundll32", "url.dll,FileProtocolHandler"],
+};
+
 function defaultOpenBrowser(url) {
-  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  const child = spawn(command, args, { detached: true, stdio: "ignore" });
+  const [command, ...args] = BROWSER_COMMANDS[process.platform] ?? ["xdg-open"];
+  const child = spawn(command, [...args, url], { detached: true, stdio: "ignore" });
   child.on("error", () => {});
   child.unref();
 }

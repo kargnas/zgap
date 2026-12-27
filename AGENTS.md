@@ -11,14 +11,17 @@
 ## Project Map
 
 - `bin/zgap.mjs`: Bun executable entrypoint.
+- `bin/zgap-claude.mjs` and `bin/zgap-codex.mjs`: per-agent commands for programs that accept only an executable path; `src/agent-command.mjs` runs both.
 - `src/cli.mjs`: command dispatch, help, installation detection, and start screen wiring.
 - `src/login.mjs` and `src/credentials.mjs`: browser OAuth, private credential storage, and the auth history.
 - `src/status.mjs`: the read-only `zgap status` report.
 - `src/config.mjs`: strict `config.yml` parsing and agent proxy host normalization.
 - `src/preferences.mjs`: persistent local launch-mode preferences.
 - `src/catalog.mjs` and `src/codex.mjs`: Codex-specific discovery, ephemeral catalog assembly, and launch arguments.
+- `src/models.mjs`: the model saved in an agent's settings and its replacement when the proxy does not list it.
+- `src/executable.mjs`: agent lookup on PATH, Windows command shim resolution, and the agent process lifecycle with signal forwarding.
 - `src/claude.mjs`: Claude Code launch arguments, inline settings, and child environment cleanup.
-- `src/omp.mjs`: OMP authentication/version gates, process arguments, signal forwarding, and process-local extension loading.
+- `src/omp.mjs`: OMP authentication/version gates, process arguments, and process-local extension loading.
 - `src/omp-skills.mjs`: read-only OMP skill discovery for the LEAN selector.
 - `src/serve.mjs`: `zgap serve`, the loopback forwarder that attaches the zgap credential for local-only clients.
 - `src/omp-provider-extension.mjs`: process-local OpenAI Codex and Anthropic transport/auth definitions.
@@ -54,6 +57,16 @@
 - Verify credential-command and launch changes against both OMP forms. The npm script alone does not prove the single-file executable works.
 - A spawned child receives only descriptors 0-2; an inherited credential descriptor never reaches OMP by itself. `zgap omp --credential-fd` therefore reads the descriptor in the parent and re-delivers the key through an explicit pipe on descriptor 3 announced by the extension-owned `--zgap-credential-fd` flag. Keep every credential read in that mode off `process.env` and off the credential path.
 
+## Windows
+
+- Find and start agents only through `src/executable.mjs`. Never spawn a `.cmd` file or build a `cmd.exe` command line for an agent: Bun refuses the first, and the second corrupts JSON and TOML arguments.
+- Do not send a signal to an agent on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
+- Write credential and preference files only through `writePrivateJson` or its helpers in `src/credentials.mjs`, which wait for a reader that blocks the replacement.
+- Windows has no `lsof`. `src/sessions.mjs` finds open Codex sessions through the lock files that Codex holds.
+- Keep `install.sh` and `install.ps1` equivalent: change both when an install step changes.
+- Keep the per-agent commands as package `bin` entries. Bun installs them as `.exe` files on Windows, and T3 Code cannot start Claude Code from a `.cmd` wrapper.
+- Verify Windows changes on a real Windows machine; POSIX runs skip the `windowsTest` cases.
+
 ## Ownership Boundaries
 
 - Keep OAuth protocol and credential-file changes in `src/login.mjs` and `src/credentials.mjs`.
@@ -63,7 +76,8 @@
 - Keep persistent launch-mode state in `src/preferences.mjs`.
 - Keep catalog validation and temporary-file lifecycle in `src/catalog.mjs`.
 - Keep Codex process arguments and child environment cleanup in `src/codex.mjs`.
-- Keep OMP launch gates, process arguments, and signal cleanup in `src/omp.mjs`; keep read-only skill discovery in `src/omp-skills.mjs`; keep proxy provider definitions and credential commands in `src/omp-provider-extension.mjs`; keep every version-specific workaround in `src/omp-provider-compat.mjs`.
+- Keep signal handling for agent processes in `superviseAgent` in `src/executable.mjs`; an agent module cleans up its own temporary files inside the function it passes there.
+- Keep OMP launch gates and process arguments in `src/omp.mjs`; keep read-only skill discovery in `src/omp-skills.mjs`; keep proxy provider definitions and credential commands in `src/omp-provider-extension.mjs`; keep every version-specific workaround in `src/omp-provider-compat.mjs`.
 - Keep menu rendering and keyboard handling in `src/tui/menu.mjs`; keep translations in `src/tui/locales/*.json`.
 - Keep the loopback forwarder in `src/serve.mjs`; it binds `127.0.0.1` only and never forwards a client's own credential.
 
@@ -85,6 +99,7 @@
 - Keep `login` credential-only: write the zgap credential path and its auth history, and do not mutate the user's Codex configuration.
 - Keep agent configuration process-local: `zgap codex` injects launch arguments and a temporary catalog, `zgap claude` injects child environment and inline settings, and `zgap omp` additively loads the shipped provider override with a required extension-owned CLI flag. Regular OMP configuration, ambient extensions, and history remain active and untouched.
 - Preserve each supported agent's normal local configuration and history.
+- Replace an unlisted model only when it comes from saved settings, always from the server's list, and always with a printed notice for the main model. Never replace a model that the caller chose.
 
 ## Self reviewing
 
@@ -93,5 +108,7 @@
 ## Tests and Changes
 
 - Add behavior coverage beside the relevant existing suite in `test/` and run the focused test before `bun test`.
+- Create fake agents with `installFakeAgent` from `test/harness.mjs` so the same test runs on Windows. Use `posixTest` and `windowsTest` only for behavior that the other platform does not have.
+- Process start is slow on Windows, so run the suites there one file at a time with `--timeout 90000`.
 - Preserve unrelated dirty files, `.agents/ai-tasks/**`, and plan files.
 - Use Korean Conventional Commit titles for completed changes; stage only files belonging to the change.

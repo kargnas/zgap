@@ -1,17 +1,14 @@
-import { spawn } from "node:child_process";
-import { access, readFile, realpath, stat } from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
+import { findExecutable, superviseAgent } from "./executable.mjs";
+import { announceReplacedModel, readClaudeSettings, replaceUnlistedClaudeModels } from "./models.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
-const FORWARDED_SIGNALS = process.platform === "win32"
-  ? ["SIGINT", "SIGTERM"]
-  : ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"];
 const CLEARED_ENV = [
   "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AWS_API_KEY", "ANTHROPIC_AWS_BASE_URL",
   "ANTHROPIC_AWS_WORKSPACE_ID",
@@ -73,24 +70,10 @@ function claudeSettingsEnv(origin, requestHeaders, modelAliases) {
   };
 }
 
-async function executable(pathname) {
-  try {
-    await access(pathname, fsConstants.X_OK);
-    return (await stat(pathname)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-export async function resolveClaudeExecutable({ env = process.env, cwd = process.cwd() } = {}) {
-  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-  for (const entry of (env.PATH ?? "").split(path.delimiter)) {
-    for (const suffix of suffixes) {
-      const candidate = path.resolve(cwd, entry || ".", `claude${suffix}`);
-      if (await executable(candidate)) return realpath(candidate);
-    }
-  }
-  throw new Error("Claude CLI is not installed or not in PATH.");
+export async function resolveClaudeExecutable(options) {
+  const claudePath = await findExecutable("claude", options);
+  if (!claudePath) throw new Error("Claude CLI is not installed or not in PATH.");
+  return claudePath;
 }
 
 function shellQuote(value) {
@@ -98,7 +81,9 @@ function shellQuote(value) {
 }
 
 function apiKeyHelper(credentialFile) {
-  return [process.execPath, CLI_FILE, "auth-token", credentialFile].map(shellQuote).join(" ");
+  // Claude Code runs this through cmd.exe on Windows, where only double quotes group a path.
+  const quote = process.platform === "win32" ? (value) => `"${value}"` : shellQuote;
+  return [process.execPath, CLI_FILE, "auth-token", credentialFile].map(quote).join(" ");
 }
 
 async function extractClaudeSettings(args, cwd) {
@@ -155,30 +140,9 @@ export async function runClaude(args, {
   dangerousMode = false,
   native = false,
 } = {}) {
-  let receivedSignal;
-  let child;
-  let handlersRemoved = false;
-  const signalHandlers = new Map();
-  const removeSignalHandlers = () => {
-    if (handlersRemoved) return;
-    handlersRemoved = true;
-    for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler);
-  };
-  for (const signal of FORWARDED_SIGNALS) {
-    const handler = () => {
-      if (receivedSignal) return;
-      receivedSignal = signal;
-      if (child?.exitCode == null) child?.kill(signal);
-    };
-    signalHandlers.set(signal, handler);
-    process.on(signal, handler);
-  }
   const env = { ...process.env };
-  const proxyArgs = [];
-  const abortIfSignaled = () => {
-    if (receivedSignal) throw new Error(`runClaude interrupted by ${receivedSignal}`);
-  };
-  try {
+  return superviseAgent("Claude", async ({ abortIfSignaled, launch }) => {
+    const proxyArgs = [];
     const claudePath = await resolveClaudeExecutable({ env, cwd });
     abortIfSignaled();
     // A native launch is the user's own Claude Code: its environment and settings stay untouched.
@@ -203,6 +167,11 @@ export async function runClaude(args, {
         cwd,
         sessionId: resumeSessionId(args),
       }));
+      const { replacement, settings: replacedModels } = replaceUnlistedClaudeModels(await readClaudeSettings({ cwd, env }), {
+        modelChosen: Boolean(extracted.settings.model) || args.some((arg) => /^--model(?:=|$)/.test(arg)),
+        listed: models.map(({ id }) => id),
+      });
+      if (replacement) await announceReplacedModel("Claude Code", replacement);
       env.ANTHROPIC_BASE_URL = origin;
       Object.assign(env, modelAliases);
       env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY = "1";
@@ -211,26 +180,18 @@ export async function runClaude(args, {
       // SDK callers supply hooks and permissions here; only proxy-owned settings take precedence.
       proxyArgs.push("--settings", JSON.stringify({
         modelPicker: GATEWAY_MODEL_PICKER,
+        ...replacedModels,
         ...extracted.settings,
         apiKeyHelper: apiKeyHelper(credentialsPath(configDir)),
-        env: { ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
+        env: { ...replacedModels.env, ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
       }));
     }
-    return await new Promise((resolve, reject) => {
-      child = spawn(claudePath, [
-        ...proxyArgs,
-        ...(dangerousMode && !args.includes("--dangerously-skip-permissions")
-          ? ["--dangerously-skip-permissions"]
-          : []),
-        ...args,
-      ], { cwd, env, stdio: "inherit" });
-      child.once("error", (error) => reject(error.code === "ENOENT"
-        ? new Error("Claude CLI is not installed or not in PATH.")
-        : error));
-      child.once("exit", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
-    });
-  } finally {
-    removeSignalHandlers();
-    if (receivedSignal) process.kill(process.pid, receivedSignal);
-  }
+    return launch(claudePath, [
+      ...proxyArgs,
+      ...(dangerousMode && !args.includes("--dangerously-skip-permissions")
+        ? ["--dangerously-skip-permissions"]
+        : []),
+      ...args,
+    ], { cwd, env });
+  });
 }

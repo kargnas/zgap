@@ -5,6 +5,8 @@ import path from "node:path";
 import { test } from "./harness.mjs";
 
 const ORIGIN = "https://ai-proxy.zz.gg";
+// Windows has no POSIX file modes, so the report leaves the mode out.
+const PRIVATE_MODE = process.platform === "win32" ? "" : " · 0600";
 const NOW = "2026-12-05T10:58:00+09:00";
 
 function accessToken(issuedAt) {
@@ -25,6 +27,10 @@ function accessToken(issuedAt) {
     }),
     "sig",
   ].join(".");
+}
+
+function withTildeHome(directory, name) {
+  return path.join(directory, name).replace(`${os.homedir()}${path.sep}`, `~${path.sep}`);
 }
 
 async function configDir(t) {
@@ -79,14 +85,14 @@ test("status는 OAuth 자격 증명과 최근 기록을 현지 시간으로 보�
     "  Account  user 7 · session 1842 · email verified",
     "  Access   issued Dec 05 08:41 · expires Dec 06 08:41 (in 21h 43m)",
     "  Refresh  expires Jan 04 2027 08:41 (in 29d)",
-    `  File     ${path.join(directory, "credentials.json")} · 0600`,
+    `  File     ${withTildeHome(directory, "credentials.json")}${PRIVATE_MODE}`,
     "",
     "History · local time UTC+09:00 · newest first",
     "  Dec 05 08:41  refreshed       access token until Dec 06 08:41",
     "  Dec 04 08:30  refresh failed  proxy returned 503 · 3 times until Dec 04 08:34 · kept current token (2h 01m left)",
     "  Dec 03 10:31  signed in       Browser OAuth dev@example.com (session 1842) · replaced API key ****3f9a",
     "",
-    `3 of 3 events · full log: ${path.join(directory, "auth-history.jsonl")}`,
+    `3 of 3 events · full log: ${withTildeHome(directory, "auth-history.jsonl")}`,
   ].join("\n"));
   assert.deepEqual((await readdir(directory)).sort(), before);
   assert.match(
@@ -107,14 +113,14 @@ test("status는 로그아웃 기록 없이 사라진 자격 증명과 읽을 수
   assert.equal(output, [
     "○ Not signed in",
     "",
-    `  File     ${path.join(directory, "credentials.json")} · missing`,
+    `  File     ${withTildeHome(directory, "credentials.json")} · missing`,
     "           No sign-out was recorded, so credentials.json was removed outside zgap.",
     "",
     "History · local time UTC+09:00 · newest first",
     "  Nov 28 14:20  signed in       API key ****3f9a",
     "  1 unreadable line skipped",
     "",
-    `1 of 1 event · full log: ${path.join(directory, "auth-history.jsonl")}`,
+    `1 of 1 event · full log: ${withTildeHome(directory, "auth-history.jsonl")}`,
   ].join("\n"));
   assert.equal((await readdir(directory)).includes("config.yml"), false);
 });
@@ -131,7 +137,7 @@ test("status는 API key의 끝 네 글자만 보여 준다", async (t) => {
     "● Signed in · API key ****3f9a",
     "",
     "  Host     ai-proxy.zz.gg",
-    `  File     ${path.join(directory, "credentials.json")} · 0600`,
+    `  File     ${withTildeHome(directory, "credentials.json")}${PRIVATE_MODE}`,
     "",
     "History · local time UTC+09:00 · newest first",
     "  No events yet. zgap records sign-in, sign-out, and token refresh from now on.",

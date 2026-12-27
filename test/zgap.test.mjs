@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, execSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, chmod, mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { test } from "./harness.mjs";
+import { installFakeAgent, posixTest, test, windowsTest } from "./harness.mjs";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(repoDir, "bin", "zgap.mjs");
-const nodePath = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
+const nodePath = Bun.which("node");
 function jwt(email, id, origin = "https://ai-proxy.zz.gg") {
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return [
@@ -27,7 +27,7 @@ const REFRESH_NEW = `zgap-rt-${"d".repeat(43)}`;
 function gitRepoRootOf(cwd) {
   try {
     const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return { repo: path.dirname(commonDir) };
+    return { repo: path.normalize(path.dirname(commonDir)) };
   } catch {
     return {};
   }
@@ -60,7 +60,7 @@ test("request context는 허용 필드만 UTF-8 Base64URL로 인코딩한다", a
     os_name: "TestOS",
     os_version: "1.2.3",
     os_arch: "x64",
-    cwd: "/repo/project",
+    cwd: path.resolve("/repo/project"),
     project: "project",
     session_id: "session-123",
     launch_id: "launch-123",
@@ -175,6 +175,10 @@ test("설정 origin과 같은 JWT credential은 허용한다", async (t) => {
   assert.equal(credential.access_token, accessToken);
 });
 
+async function assertMode(target, expected) {
+  if (process.platform !== "win32") assert.equal((await stat(target)).mode & 0o777, expected);
+}
+
 async function tempDir(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "zgap-test-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -213,7 +217,7 @@ globalThis.fetch = (input, options) => {
   return originalFetch(redirectedInput, options);
 };
 `);
-  return modulePath;
+  return pathToFileURL(modulePath).href;
 }
 
 async function runCatalogFailureScenario(t, { serverBody, expectedError }) {
@@ -241,14 +245,12 @@ async function runCatalogFailureScenario(t, { serverBody, expectedError }) {
     refresh_expires_at: "2099-01-05T00:00:00.000Z",
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
-  const fakeCodex = path.join(fakeBin, "codex");
-  await writeFile(fakeCodex, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "codex", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") process.stdout.write("codex-cli 1.0.0\\n");
 else writeFileSync(${JSON.stringify(marker)}, "ran");
 `);
-  await chmod(fakeCodex, 0o755);
   const result = await runCli(["codex"], {
     HOME: home,
     XDG_CONFIG_HOME: configRoot,
@@ -260,7 +262,7 @@ else writeFileSync(${JSON.stringify(marker)}, "ran");
   await assert.rejects(access(marker), { code: "ENOENT" });
 }
 
-test("심볼릭 링크로 실행해도 CLI main이 시작된다", async (t) => {
+posixTest("심볼릭 링크로 실행해도 CLI main이 시작된다", async (t) => {
   const root = await tempDir(t);
   const shim = path.join(root, "zgap");
   await symlink(cliPath, shim);
@@ -293,8 +295,8 @@ for (const inputMethod of ["stdin", "--api-key"]) {
     assert.equal(result.stdout.includes(apiKey), false);
     assert.equal(result.stderr.includes(apiKey), false);
     assert.deepEqual(JSON.parse(await readFile(credentialPath, "utf8")), { api_key: apiKey });
-    assert.equal((await stat(credentialPath)).mode & 0o777, 0o600);
-    assert.equal((await stat(path.dirname(credentialPath))).mode & 0o777, 0o700);
+    await assertMode(credentialPath, 0o600);
+    await assertMode(path.dirname(credentialPath), 0o700);
   });
 }
 
@@ -352,12 +354,12 @@ test("API key TTY 입력은 화면에 key를 출력하지 않고 raw mode를 복
 
 test("Codex PATH의 빈 항목은 현재 디렉터리를 사용하고 실행 가능한 디렉터리는 건너뛴다", async (t) => {
   const root = await tempDir(t);
-  const directoryCandidate = path.join(root, "codex");
-  const executableCandidate = path.join(root, "bin", "codex");
+  const executableName = process.platform === "win32" ? "codex.exe" : "codex";
+  const directoryCandidate = path.join(root, executableName);
+  const executableCandidate = path.join(root, "bin", executableName);
   await mkdir(directoryCandidate, { recursive: true });
   await mkdir(path.dirname(executableCandidate), { recursive: true });
-  await writeFile(executableCandidate, "#!/bin/sh\n");
-  await chmod(executableCandidate, 0o755);
+  await writeFile(executableCandidate, "", { mode: 0o755 });
   const { resolveCodexExecutable } = await import("../src/catalog.mjs");
   assert.equal(
     await resolveCodexExecutable({ env: { PATH: `${path.delimiter}${path.join(root, "bin")}` }, cwd: root }),
@@ -365,11 +367,60 @@ test("Codex PATH의 빈 항목은 현재 디렉터리를 사용하고 실행 가
   );
 });
 
+windowsTest("Windows의 Path 환경 변수에서 실행 파일을 찾는다", async (t) => {
+  const root = await tempDir(t);
+  await writeFile(path.join(root, "codex.exe"), "");
+  const { findExecutable } = await import("../src/executable.mjs");
+  assert.equal(await findExecutable("codex", { env: { Path: root } }), await realpath(path.join(root, "codex.exe")));
+});
+
+for (const [manager, shim] of [
+  ["npm", '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n)\r\nendLocal & "%_prog%"  "%dp0%\\agent.mjs" %*\r\n'],
+  ["pnpm", '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\agent.mjs" %*\r\n) ELSE (\r\n  node  "%~dp0\\agent.mjs" %*\r\n)\r\n'],
+]) {
+  test(`${manager} batch shim은 cmd.exe 없이 실행해 인자를 그대로 전달한다`, async (t) => {
+    const root = await tempDir(t);
+    await writeFile(path.join(root, "agent.mjs"), "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n");
+    const shimPath = path.join(root, "agent.cmd");
+    await writeFile(shimPath, shim);
+    const { launchCommand } = await import("../src/executable.mjs");
+    const args = ['{"url":"https://h/v1?a=1&b=2"}', "100%PATH%", 'say "hi there"', "a^b|c>d", "한글", ""];
+
+    const [command, commandArgs] = await launchCommand(shimPath, args);
+
+    assert.deepEqual(JSON.parse(execFileSync(command, commandArgs, { encoding: "utf8" })), args);
+  });
+}
+
+test("batch shim이 가리키는 exe는 직접 실행하고 알 수 없는 batch 파일은 거부한다", async (t) => {
+  const root = await tempDir(t);
+  const { launchCommand } = await import("../src/executable.mjs");
+  const exeShim = path.join(root, "claude.cmd");
+  await writeFile(exeShim, '@ECHO off\r\n"%dp0%\\claude.exe"   %*\r\n');
+  assert.deepEqual(await launchCommand(exeShim, ["-p"]), [path.join(root, "claude.exe"), ["-p"]]);
+  const unknown = path.join(root, "custom.bat");
+  await writeFile(unknown, "@echo off\r\necho hello\r\n");
+  await assert.rejects(launchCommand(unknown, []), /custom\.bat: it is not an npm or pnpm command shim/);
+});
+
+test("다른 프로세스가 credential을 읽는 동안에도 저장이 끝난다", async (t) => {
+  const configDir = await tempDir(t);
+  const { saveApiKey } = await import("../src/credentials.mjs");
+  await saveApiKey({ configDir, apiKey: "first-key" });
+  const credentialFile = path.join(configDir, "credentials.json");
+  const reader = await open(credentialFile, "r");
+
+  const saving = saveApiKey({ configDir, apiKey: "second-key" });
+  await delay(200);
+  await reader.close();
+  await saving;
+
+  assert.deepEqual(JSON.parse(await readFile(credentialFile, "utf8")), { api_key: "second-key" });
+});
+
 test("Codex version은 전체 출력이 codex-cli 형식일 때만 허용한다", async (t) => {
   const root = await tempDir(t);
-  const fakeCodex = path.join(root, "codex");
-  await writeFile(fakeCodex, "#!/bin/sh\nprintf 'unexpected prefix codex-cli 1.0.0\\n'\n");
-  await chmod(fakeCodex, 0o755);
+  const fakeCodex = await installFakeAgent(root, "codex", '#!/usr/bin/env node\nconsole.log("unexpected prefix codex-cli 1.0.0");\n');
   const { readCodexVersion } = await import("../src/catalog.mjs");
   await assert.rejects(() => readCodexVersion(fakeCodex), /invalid response/);
 });
@@ -500,7 +551,7 @@ test("login은 디바이스 승인 대기와 slow_down을 폴링하고 token pai
     refresh_expires_at: "2026-08-15T00:00:00.000Z",
     refresh_token: REFRESH_NEW,
   });
-  assert.equal((await stat(credentialPath)).mode & 0o777, 0o600);
+  await assertMode(credentialPath, 0o600);
 
   assert.equal(await readFile(path.join(codexHome, "config.toml"), "utf8"), originalCodexConfig);
 });
@@ -831,9 +882,7 @@ test("codex help는 로그인과 proxy 설정 없이 안내를 먼저 출력하�
   const configRoot = path.join(root, "config");
   const fakeBin = path.join(root, "bin");
   await mkdir(fakeBin);
-  const fakeCodex = path.join(fakeBin, "codex");
-  await writeFile(fakeCodex, '#!/bin/sh\nprintf "Codex CLI help\\n"\nprintf "%s\\n" "$@"\n');
-  await chmod(fakeCodex, 0o755);
+  await installFakeAgent(fakeBin, "codex", '#!/usr/bin/env node\nconsole.log(["Codex CLI help", ...process.argv.slice(2)].join("\\n"));\n');
 
   for (const flag of ["--help", "-h"]) {
     const result = await runCli(["codex", flag], {
@@ -886,8 +935,7 @@ test("codex는 기본 Codex home을 유지하고 refresh 가능한 auth command�
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
 
-  const fakeCodex = path.join(fakeBin, "codex");
-  await writeFile(fakeCodex, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "codex", `#!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") process.stdout.write("codex-cli 9.8.7\\n");
@@ -903,11 +951,10 @@ else {
     awsSecretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? null,
     catalog: JSON.parse(readFileSync(JSON.parse(catalogPath), "utf8")),
     catalogMode: statSync(JSON.parse(catalogPath)).mode & 0o777,
-    catalogDirectoryMode: statSync(JSON.parse(catalogPath).replace(/\\/catalog\\.json$/, "")).mode & 0o777,
+    catalogDirectoryMode: statSync(JSON.parse(catalogPath).replace(/[\\\\/]catalog\\.json$/, "")).mode & 0o777,
   }));
 }
 `);
-  await chmod(fakeCodex, 0o755);
 
   const cliEnv = {
     HOME: home,
@@ -960,19 +1007,21 @@ else {
   assert.equal(Object.hasOwn(codexContext, "session_id"), false);
   assert.match(joined, /auth=\{command=/);
   assert.match(joined, /auth-token/);
-  assert.match(joined, new RegExp(credentialPathPattern(path.join(configDir, "credentials.json"))));
+  assert.match(joined, new RegExp(credentialPathPattern(JSON.stringify(path.join(configDir, "credentials.json")))));
   assert.equal(joined.includes(accessToken), false);
   assert.equal(joined.includes(REFRESH_OLD), false);
   assert.equal(invocation.argv.includes("--profile"), false);
   const modelCatalog = joined.match(/model_catalog_json=("[^"]+")/)?.[1];
   assert.ok(modelCatalog);
-  assert.match(JSON.parse(modelCatalog), new RegExp(`${path.sep}zgap-[^${path.sep}]+${path.sep}catalog\\.json$`));
+  assert.match(JSON.parse(modelCatalog), /[\\/]zgap-[^\\/]+[\\/]catalog\.json$/);
   assert.deepEqual(invocation.catalog.models, [
     { slug: "openai/gpt-5.6-luna" },
     { slug: "anthropic/claude" },
   ]);
-  assert.equal(invocation.catalogMode, 0o600);
-  assert.equal(invocation.catalogDirectoryMode, 0o700);
+  if (process.platform !== "win32") {
+    assert.equal(invocation.catalogMode, 0o600);
+    assert.equal(invocation.catalogDirectoryMode, 0o700);
+  }
   await assert.rejects(access(JSON.parse(modelCatalog)), { code: "ENOENT" });
   await assert.rejects(access(path.join(configDir, "models.json")), { code: "ENOENT" });
   await assert.rejects(access(path.join(home, ".codex")), { code: "ENOENT" });
@@ -983,7 +1032,7 @@ else {
   assert.equal(JSON.parse(safeResult.stdout).argv.includes("--dangerously-bypass-approvals-and-sandbox"), false);
 });
 
-test("SIGTERM은 Codex 자식에 전달한 뒤 catalog를 정리하고 wrapper도 SIGTERM으로 종료한다", async (t) => {
+posixTest("SIGTERM은 Codex 자식에 전달한 뒤 catalog를 정리하고 wrapper도 SIGTERM으로 종료한다", async (t) => {
   const root = await tempDir(t);
   const home = path.join(root, "home");
   const configRoot = path.join(root, "config");
@@ -1010,8 +1059,7 @@ test("SIGTERM은 Codex 자식에 전달한 뒤 catalog를 정리하고 wrapper�
     refresh_expires_at: "2099-01-05T00:00:00.000Z",
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
-  const fakeCodex = path.join(fakeBin, "codex");
-  await writeFile(fakeCodex, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "codex", `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") process.stdout.write("codex-cli 1.0.0\\n");
@@ -1021,7 +1069,6 @@ else {
   setInterval(() => {}, 1_000);
 }
 `);
-  await chmod(fakeCodex, 0o755);
 
   const wrapper = spawn(nodePath, [cliPath, "codex"], {
     env: {
@@ -1046,7 +1093,7 @@ else {
     if (!markerData) await delay(20);
   }
   assert.ok(markerData, stderr);
-  assert.match(markerData.catalogPath, new RegExp(`${path.sep}zgap-[^${path.sep}]+${path.sep}catalog\\.json$`));
+  assert.match(markerData.catalogPath, /[\\/]zgap-[^\\/]+[\\/]catalog\.json$/);
   await access(markerData.catalogPath);
   const childExit = once(wrapper, "exit");
   process.kill(wrapper.pid, "SIGTERM");
@@ -1102,14 +1149,12 @@ test("codex는 설정 파일의 model_catalog_json보다 실행 인자 catalog�
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
 
-  const fakeCodex = path.join(fakeBin, "codex");
-  await writeFile(fakeCodex, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "codex", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") process.stdout.write("codex-cli 1.0.0\\n");
 else writeFileSync(process.env.FAKE_CODEX_MARKER, "ran");
 `);
-  await chmod(fakeCodex, 0o755);
 
   const result = await runCli(["codex"], {
     HOME: home,
@@ -1123,6 +1168,69 @@ else writeFileSync(process.env.FAKE_CODEX_MARKER, "ran");
   assert.equal(modelRequests, 1);
   assert.equal(await readFile(codexMarker, "utf8"), "ran");
   assert.equal(await readFile(path.join(codexHome, "config.toml"), "utf8"), existingConfig);
+});
+
+async function savedModelFixture(t, agent, catalog) {
+  const root = await tempDir(t);
+  const home = path.join(root, "home");
+  const configRoot = path.join(root, "config");
+  const fakeBin = path.join(root, "bin");
+  const marker = path.join(root, "argv.json");
+  await mkdir(path.join(home, `.${agent}`), { recursive: true });
+  await mkdir(fakeBin);
+  const gateway = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(catalog));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => gateway.close());
+  const { saveApiKey } = await import("../src/credentials.mjs");
+  await saveApiKey({ configDir: path.join(configRoot, "zgap"), apiKey: "sk-cliproxy-test" });
+  await installFakeAgent(fakeBin, agent, `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "--version") process.stdout.write("codex-cli 1.0.0\\n");
+else writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
+`);
+  return {
+    root,
+    home,
+    env: { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configRoot, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` },
+    redirect: await installGatewayFetchRedirect(t, gateway.address().port),
+    readArgv: async () => JSON.parse(await readFile(marker, "utf8")),
+  };
+}
+
+test("codex는 설정의 모델이 목록에 없으면 목록의 모델로 시작하고 안내한다", async (t) => {
+  const { root, home, env, redirect, readArgv } = await savedModelFixture(t, "codex", { models: [{ slug: "gpt-a" }, { slug: "gpt-b" }, { slug: "vendor/vendor/gpt-c" }] });
+  await writeFile(path.join(home, ".codex", "config.toml"), 'model = "magpie/openai/gpt-b"\n');
+  // Only Bun parses TOML, and it loads the fetch redirect through --preload instead of NODE_OPTIONS.
+  const child = spawn(process.execPath, ["--preload", fileURLToPath(redirect), cliPath, "codex", "exec"], {
+    cwd: root,
+    env: { ...process.env, ...env },
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, stderr);
+  const argv = await readArgv();
+  assert.ok(argv.indexOf('model="gpt-b"') > 0 && argv.indexOf('model="gpt-b"') < argv.indexOf("exec"));
+  assert.equal(stderr.trim(), 'zgap: Your Codex settings use the model "magpie/openai/gpt-b", which the proxy does not list. Starting with "gpt-b".');
+});
+
+test("claude는 설정에 있는 다른 provider의 모델 이름을 목록의 모델로 바꾸고 안내한다", async (t) => {
+  const { home, env, redirect, readArgv } = await savedModelFixture(t, "claude", { data: [{ id: "claude-opus-5[1m]" }, { id: "claude-haiku-5[1m]" }, { id: "claude-openai/gpt-b[1m]" }] });
+  await writeFile(path.join(home, ".claude", "settings.json"), JSON.stringify({
+    model: "magpie/anthropic/claude-haiku-5[1m]",
+    env: { ANTHROPIC_SMALL_FAST_MODEL: "magpie/openai/gpt-b" },
+  }));
+  const result = await runCli(["claude"], { ...env, NODE_OPTIONS: `--import=${redirect}` });
+  assert.equal(result.code, 0, result.stderr);
+  const argv = await readArgv();
+  const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]);
+  assert.equal(settings.model, "claude-haiku-5[1m]");
+  assert.equal(settings.env.ANTHROPIC_SMALL_FAST_MODEL, "claude-openai/gpt-b[1m]");
+  assert.match(result.stderr, /zgap: Your Claude Code settings use the model "magpie\/anthropic\/claude-haiku-5\[1m\]".*Starting with "claude-haiku-5\[1m\]"/);
 });
 
 test("claude는 gateway 목록으로 계열별 별칭만 채우고 모델 선택은 Claude Code에 맡긴다", async (t) => {
@@ -1163,8 +1271,7 @@ test("claude는 gateway 목록으로 계열별 별칭만 채우고 모델 선택
     refresh_expires_at: "2099-01-05T00:00:00.000Z",
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
-  const fakeClaude = path.join(fakeBin, "claude");
-  await writeFile(fakeClaude, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "claude", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.FAKE_CLAUDE_MARKER, JSON.stringify({
   argv: process.argv.slice(2),
@@ -1172,7 +1279,6 @@ writeFileSync(process.env.FAKE_CLAUDE_MARKER, JSON.stringify({
 }));
 process.exitCode = 7;
 `);
-  await chmod(fakeClaude, 0o755);
   const cliEnv = { HOME: home, XDG_CONFIG_HOME: configRoot, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `--import=${fetchRedirectModule}`, FAKE_CLAUDE_MARKER: marker, ANTHROPIC_BASE_URL: "https://wrong.example", ANTHROPIC_API_KEY: "wrong-key", ANTHROPIC_AUTH_TOKEN: "wrong-token", ANTHROPIC_FOUNDRY_API_KEY: "wrong-key", CLAUDE_CODE_API_BASE_URL: "https://wrong.example", CLAUDE_CODE_PROXY_URL: "https://wrong.example", CLAUDE_CODE_SESSION_ACCESS_TOKEN: "wrong-token", CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: path.join(root, "wrong-claude") };
   const result = await runCli(["claude", "--print", "hello"], cliEnv);
   assert.equal(result.code, 7, result.stderr);
@@ -1185,8 +1291,8 @@ process.exitCode = 7;
   // Claude Code's Default and the model saved by /model must apply, so zgap never passes --model.
   assert.equal(invocation.argv.includes("--model"), false);
   const settings = JSON.parse(invocation.argv[settingsIndex + 1]);
-  assert.match(settings.apiKeyHelper, /auth-token/);
-  assert.match(settings.apiKeyHelper, /credentials\.json/);
+  // Claude Code runs the helper through the platform shell, as execSync does.
+  assert.equal(execSync(settings.apiKeyHelper, { encoding: "utf8" }), accessToken);
   assert.equal(settings.env.ANTHROPIC_BASE_URL, "https://proxy.example.test");
   assert.equal(settings.env.ANTHROPIC_DEFAULT_OPUS_MODEL, "claude-opus-5-5[1m]");
   assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, "claude-sonnet-5[1m]");
@@ -1312,9 +1418,7 @@ test("claude는 잘못된 --settings로 자식 프로세스를 실행하지 않�
   const fakeBin = path.join(root, "bin");
   await mkdir(fakeBin, { recursive: true });
   const marker = path.join(root, "ran");
-  const fakeClaude = path.join(fakeBin, "claude");
-  await writeFile(fakeClaude, `#!/bin/sh\ntouch ${marker}\n`);
-  await chmod(fakeClaude, 0o755);
+  await installFakeAgent(fakeBin, "claude", `#!/usr/bin/env node\nimport("node:fs").then(({ writeFileSync }) => writeFileSync(${JSON.stringify(marker)}, "ran"));\n`);
   const malformedFile = path.join(root, "malformed.json");
   await writeFile(malformedFile, '{"secret":"do-not-print",');
   for (const settingsArgs of [
@@ -1338,16 +1442,14 @@ test("claude는 잘못된 --settings로 자식 프로세스를 실행하지 않�
 test("claude native 실행은 외부 설정과 환경을 그대로 전달한다", async (t) => {
   const root = await tempDir(t);
   const marker = path.join(root, "native.json");
-  const fakeClaude = path.join(root, "claude");
-  await writeFile(fakeClaude, `#!/usr/bin/env node
+  await installFakeAgent(root, "claude", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(process.env.FAKE_CLAUDE_MARKER, JSON.stringify({
   args: process.argv.slice(2), apiKey: process.env.ANTHROPIC_API_KEY,
 }));
 `);
-  await chmod(fakeClaude, 0o755);
   const runner = path.join(root, "native.mjs");
-  await writeFile(runner, `import { runClaude } from ${JSON.stringify(path.join(repoDir, "src/claude.mjs"))};
+  await writeFile(runner, `import { runClaude } from ${JSON.stringify(pathToFileURL(path.join(repoDir, "src/claude.mjs")).href)};
 process.exitCode = await runClaude(process.argv.slice(2), { native: true, configDir: ${JSON.stringify(root)}, cwd: ${JSON.stringify(root)} });
 `);
   const args = ["--settings", "missing.json", "--print", "hello"];
@@ -1361,6 +1463,21 @@ process.exitCode = await runClaude(process.argv.slice(2), { native: true, config
   assert.equal(code, 0, stderr);
   assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), { args, apiKey: "native-key" });
 });
+
+for (const agent of ["claude", "codex"]) {
+  test(`zgap-${agent} 명령은 인자와 종료 코드를 그대로 전달한다`, async (t) => {
+    const root = await tempDir(t);
+    await installFakeAgent(root, agent, "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\nprocess.exitCode = 7;\n");
+    const child = spawn(process.execPath, [path.join(repoDir, "bin", `zgap-${agent}.mjs`), "--help"], {
+      env: { HOME: root, XDG_CONFIG_HOME: root, PATH: `${root}${path.delimiter}${process.env.PATH}` },
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    const [code] = await once(child, "close");
+    assert.equal(code, 7);
+    assert.equal(stdout.trimEnd().split("\n").at(-1), '["--help"]');
+  });
+}
 
 test("claude가 PATH에 없으면 명확한 오류를 반환한다", async () => {
   const result = await runCli(["claude"], { PATH: "" });
@@ -1431,8 +1548,7 @@ test("omp는 정적 extension과 사용자 OMP 설정을 그대로 넘긴다", a
   }), { mode: 0o600 });
   await writeFile(path.join(configDir, "preferences.json"), '{"dangerousMode":true}\n');
 
-  const fakeOmp = path.join(fakeBin, "omp");
-  await writeFile(fakeOmp, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "omp", `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === "--version") { process.stdout.write("omp/18.0.3\\n"); process.exit(0); }
 process.stdout.write(JSON.stringify({
@@ -1442,7 +1558,6 @@ process.stdout.write(JSON.stringify({
 }));
 process.exitCode = 5;
 `);
-  await chmod(fakeOmp, 0o755);
 
   const cliEnv = {
     HOME: home,
@@ -1548,7 +1663,7 @@ process.exitCode = 5;
   assert.equal(customToolsInvocation.argv.includes("--no-lsp"), false);
 
   const managementMarker = path.join(root, "management-ran");
-  await writeFile(fakeOmp, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "omp", `#!/usr/bin/env node
 if (process.argv[2] === "--version") { process.stdout.write("omp/18.0.3\\n"); process.exit(0); }
 import("node:fs").then(({ writeFileSync }) => writeFileSync(${JSON.stringify(managementMarker)}, "ran"));
 `);
@@ -2650,12 +2765,10 @@ test("omp는 18.0.3보다 오래된 버전을 실행 전에 거부한다", async
     refresh_expires_at: "2099-01-05T00:00:00.000Z",
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
-  const fakeOmp = path.join(fakeBin, "omp");
-  await writeFile(fakeOmp, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "omp", `#!/usr/bin/env node
 if (process.argv[2] === "--version") { process.stdout.write(\`omp/\${process.env.FAKE_OMP_VERSION}\\n\`); process.exit(0); }
 import("node:fs").then(({ writeFileSync }) => writeFileSync(${JSON.stringify(marker)}, "ran"));
 `);
-  await chmod(fakeOmp, 0o755);
 
   for (const version of ["18.0.2", "18.0.3-rc.1"]) {
     const result = await runCli(["omp"], {
@@ -2685,11 +2798,10 @@ test("omp standalone usage는 공식 provider 조회 전에 거부한다", async
     refresh_expires_at: "2099-01-05T00:00:00.000Z",
     refresh_token: REFRESH_OLD,
   }), { mode: 0o600 });
-  await writeFile(path.join(fakeBin, "omp"), `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "omp", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(marker)}, "ran");
 `);
-  await chmod(path.join(fakeBin, "omp"), 0o755);
 
   const result = await runCli(["omp", "--cwd", ".", "usage", "--json"], {
     XDG_CONFIG_HOME: configRoot,
@@ -2707,13 +2819,11 @@ test("omp는 로그인 전이면 OMP 확인도 하지 않고 login 안내를 반
   await mkdir(path.join(configRoot, "zgap"), { recursive: true });
   await mkdir(fakeBin, { recursive: true });
   const marker = path.join(root, "ran");
-  const fakeOmp = path.join(fakeBin, "omp");
-  await writeFile(fakeOmp, `#!/usr/bin/env node
+  await installFakeAgent(fakeBin, "omp", `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(marker)}, "ran");
 if (process.argv[2] === "--version") { process.stdout.write("omp/18.0.3\\n"); process.exit(0); }
 `);
-  await chmod(fakeOmp, 0o755);
   const result = await runCli(["omp"], {
     XDG_CONFIG_HOME: configRoot,
     PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
@@ -2760,7 +2870,7 @@ const pi = {
   on() {},
 };
 for (const tag of ["1", "2"]) {
-  const module = await import(${JSON.stringify(path.join(repoDir, "src", "omp-provider-extension.mjs"))} + "?mtime=" + tag);
+  const module = await import(${JSON.stringify(pathToFileURL(path.join(repoDir, "src", "omp-provider-extension.mjs")).href)} + "?mtime=" + tag);
   await module.default(pi);
 }
 process.stdout.write(JSON.stringify(registrations));
@@ -2787,14 +2897,14 @@ process.stdout.write(JSON.stringify(registrations));
   assert.deepEqual(registrations.map(({ name }) => name), ["zzgg", "zzgg", "zzgg", "zzgg"]);
   const keys = new Set(registrations.map(({ apiKey }) => apiKey));
   assert.equal(keys.size, 1);
-  assert.match([...keys][0], /^!.*auth-token/);
+  assert.match([...keys][0], process.platform === "win32" ? /^!powershell\.exe .* -EncodedCommand / : /^!.*auth-token/);
 });
 
 test("omp가 PATH에 없으면 설치 명령어를 안내한다", async () => {
   const result = await runCli(["omp"], { PATH: "" });
   assert.equal(result.code, 1);
   assert.match(result.stderr, /OMP CLI is not installed or not in PATH/);
-  assert.match(result.stderr, /curl -fsSL https:\/\/omp\.sh\/install \| sh/);
+  assert.match(result.stderr, process.platform === "win32" ? /irm https:\/\/omp\.sh\/install\.ps1 \| iex/ : /curl -fsSL https:\/\/omp\.sh\/install \| sh/);
 });
 
 test("auth-token은 전체 CLI 모듈 없이 credential 경로만 실행한다", async (t) => {
@@ -2890,7 +3000,7 @@ test("auth-token은 만료 임박 access를 한 번만 refresh하고 rotation �
   assert.equal(saved.refresh_token, REFRESH_NEW);
   assert.equal(saved.device_id, "d".repeat(43));
   assert.equal(saved.origin, "https://ai-proxy.zz.gg");
-  assert.equal((await stat(credentialPath)).mode & 0o777, 0o600);
+  await assertMode(credentialPath, 0o600);
 });
 
 test("auth-token은 credential origin으로 refresh한다", async (t) => {
@@ -3138,7 +3248,7 @@ test("auth history는 로그인, API key 전환, 로그아웃을 token 없이 �
   ]);
   const raw = await readFile(historyFile, "utf8");
   for (const secret of [ACCESS_NEW, REFRESH_NEW, apiKey]) assert.equal(raw.includes(secret), false);
-  assert.equal((await stat(historyFile)).mode & 0o777, 0o600);
+  await assertMode(historyFile, 0o600);
 });
 
 test("auth history는 refresh 결과를 기록하고 같은 원인의 연속 실패를 한 줄로 합친다", async (t) => {
@@ -3355,9 +3465,7 @@ test("native resume은 세 agent 모두 proxy 주입 없이 사용자 환경 그
     "",
   ].join("\n");
   for (const [name, version] of [["codex", "codex-cli 9.8.7\n"], ["claude", "claude 1.0.0\n"], ["omp", "omp/18.0.3\n"]]) {
-    const file = path.join(fakeBin, name);
-    await writeFile(file, script(version));
-    await chmod(file, 0o755);
+    await installFakeAgent(fakeBin, name, script(version));
   }
   const userEnv = {
     CODEX_HOME: path.join(root, "user-codex-home"),

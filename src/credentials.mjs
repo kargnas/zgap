@@ -20,6 +20,7 @@ import {
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
 const AUTH_HISTORY_FILE = "auth-history.jsonl";
 const AUTH_HISTORY_LIMIT_PER_EVENT = 100;
+const REPLACE_TIMEOUT_MS = 2_000;
 
 function decodeJsonSegment(segment) {
   if (!BASE64URL_RE.test(segment) || segment.length % 4 === 1) return null;
@@ -98,11 +99,25 @@ export function authHistoryPath(configDir) {
   return path.join(configDir, AUTH_HISTORY_FILE);
 }
 
+async function replaceFile(source, target) {
+  const deadline = Date.now() + REPLACE_TIMEOUT_MS;
+  while (true) {
+    try {
+      return await rename(source, target);
+    } catch (error) {
+      // Windows refuses to replace a file while another process, such as a key helper, is reading it.
+      const inUse = process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error?.code);
+      if (!inUse || Date.now() >= deadline) throw error;
+      await delay(10);
+    }
+  }
+}
+
 async function writePrivateFile(target, contents) {
   await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
   const temporary = `${target}.${randomBytes(8).toString("hex")}.tmp`;
   await writeFile(temporary, contents, { mode: 0o600 });
-  await rename(temporary, target);
+  await replaceFile(temporary, target);
   if (process.platform !== "win32") {
     await chmod(path.dirname(target), 0o700);
     await chmod(target, 0o600);
