@@ -61,6 +61,7 @@
 - Find and start agents only through `src/executable.mjs`. Never spawn a `.cmd` file or build a `cmd.exe` command line for an agent: Bun refuses the first, and the second corrupts JSON and TOML arguments.
 - Do not send a signal to a child on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
 - Write credential and preference files only through `writePrivateJson` or its helpers in `src/credentials.mjs`, which wait for a reader that blocks the replacement.
+- Windows has no `lsof`. `src/sessions.mjs` finds open Codex sessions through the lock files that Codex holds.
 - Keep `install.sh` and `install.ps1` equivalent: change both when an install step changes.
 - Keep the per-agent commands as package `bin` entries. Bun installs them as `.exe` files on Windows, and T3 Code cannot start Claude Code from a `.cmd` wrapper.
 - Verify Windows changes on a real Windows machine; POSIX runs skip the `windowsTest` cases.

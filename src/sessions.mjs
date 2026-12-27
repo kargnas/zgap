@@ -343,6 +343,25 @@ export async function readActiveSessionPaths(runLsof = execFileAsync) {
     .map((line) => path.resolve(line.slice(1))));
 }
 
+// Windows has no lsof. Codex keeps an exclusive lock on one file per open session there, which makes
+// reading that file fail; a crashed Codex leaves the file behind without the lock.
+async function readLockedCodexSessionIds(codexHome) {
+  const directory = path.join(codexHome, "thread-writer-locks");
+  const names = (await readdir(directory).catch(() => [])).filter((name) => name.endsWith(".lock"));
+  const ids = await Promise.all(names.map(async (name) => {
+    const file = await open(path.join(directory, name)).catch(() => null);
+    try {
+      await file?.read(Buffer.alloc(1), 0, 1, 0);
+      return null;
+    } catch {
+      return path.basename(name, ".lock");
+    } finally {
+      await file?.close();
+    }
+  }));
+  return new Set(ids.filter(Boolean));
+}
+
 export async function convertCodexSessionProviders(selectedSessions, targetProvider, options = {}) {
   const target = typeof targetProvider === "string" ? targetProvider.trim() : "";
   if (!target) throw new Error("Target provider is required");
@@ -532,6 +551,7 @@ export async function listSessions(options = {}) {
   let claudeRecords = [];
   let ompRecords = [];
   let activePaths = new Set();
+  let activeIds = new Set();
   // Partial emits reuse normalized objects so the TUI's per-session detail cache stays warm across updates.
   const normalizedCache = new WeakMap();
   const normalizeAny = (record, agent) => {
@@ -550,7 +570,7 @@ export async function listSessions(options = {}) {
     const normalizedActivePaths = new Set([...activePaths].map((pathname) => path.resolve(pathname)));
     for (const session of visible) {
       const pathname = session.previewLocator?.type === "jsonl" ? session.previewLocator.path : "";
-      if (pathname && normalizedActivePaths.has(path.resolve(pathname))) session.active = true;
+      if (activeIds.has(session.id) || (pathname && normalizedActivePaths.has(path.resolve(pathname)))) session.active = true;
     }
     return visible.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
   };
@@ -596,6 +616,7 @@ export async function listSessions(options = {}) {
     })(),
     (async () => {
       try {
+        if (process.platform === "win32") activeIds = await readLockedCodexSessionIds(codexHome);
         activePaths = options.readActiveSessionPaths
           ? await options.readActiveSessionPaths()
           : options.readCodex || options.readClaude || options.readOmp || options.codexHome || options.claudeHome || options.ompAgentDir

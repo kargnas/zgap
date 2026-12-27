@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -184,6 +185,30 @@ test("readActiveSessionPaths는 일부 command가 없어 lsof가 1을 반환해�
   const result = await sessions.readActiveSessionPaths(async () => { throw error; });
 
   assert.deepEqual([...result], [activePath]);
+});
+
+windowsTest("Windows에서는 Codex가 잠근 세션만 실행 중으로 표시한다", async (t) => {
+  const codexHome = await mkdtemp(path.join(os.tmpdir(), "zgap-locks-"));
+  t.after(() => rm(codexHome, { recursive: true, force: true }));
+  const directory = path.join(codexHome, "thread-writer-locks");
+  await mkdir(directory);
+  for (const id of ["open", "crashed"]) await writeFile(path.join(directory, `${id}.lock`), "");
+  const holder = spawn("powershell", ["-NoProfile", "-Command", `
+    $file = [IO.File]::Open('${path.join(directory, "open.lock")}', 'Open', 'ReadWrite', 'ReadWrite,Delete')
+    $file.Lock(0, [long]::MaxValue); 'locked'; [Console]::In.ReadLine()`]);
+  t.after(async () => { holder.stdin.end("\n"); await once(holder, "exit"); });
+  await once(holder.stdout, "data");
+
+  const result = await sessions.listSessions({
+    cwd: "/repo",
+    repositoryRoots: ["/repo"],
+    codexHome,
+    readCodex: async () => ["open", "crashed", "closed"].map((id) => ({ id, model_provider: "zgap", cwd: "/repo", title: id, updated_at: 1 })),
+    readClaude: async () => [],
+    readOmp: async () => [],
+  });
+
+  assert.deepEqual(result.filter(({ active }) => active).map(({ id }) => id), ["open"]);
 });
 
 test("No prompt title은 첫 사용자 명령으로 대체한다", async () => {
