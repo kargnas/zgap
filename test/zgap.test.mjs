@@ -1401,6 +1401,21 @@ process.exitCode = await runClaude(process.argv.slice(2), { native: true, config
   assert.deepEqual(JSON.parse(await readFile(marker, "utf8")), { args, apiKey: "native-key" });
 });
 
+for (const agent of ["claude", "codex"]) {
+  test(`zgap-${agent} 명령은 인자와 종료 코드를 그대로 전달한다`, async (t) => {
+    const root = await tempDir(t);
+    await installFakeAgent(root, agent, "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\nprocess.exitCode = 7;\n");
+    const child = spawn(process.execPath, [path.join(repoDir, "bin", `zgap-${agent}.mjs`), "--help"], {
+      env: { HOME: root, XDG_CONFIG_HOME: root, PATH: `${root}${path.delimiter}${process.env.PATH}` },
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    const [code] = await once(child, "close");
+    assert.equal(code, 7);
+    assert.equal(stdout.trimEnd().split("\n").at(-1), '["--help"]');
+  });
+}
+
 test("claude가 PATH에 없으면 명확한 오류를 반환한다", async () => {
   const result = await runCli(["claude"], { PATH: "" });
   assert.equal(result.code, 1);

@@ -11,6 +11,7 @@
 ## Project Map
 
 - `bin/zgap.mjs`: Bun executable entrypoint.
+- `bin/zgap-claude.mjs` and `bin/zgap-codex.mjs`: per-agent commands for programs that accept only an executable path; `src/agent-command.mjs` runs both.
 - `src/cli.mjs`: command dispatch, help, installation detection, and start screen wiring.
 - `src/login.mjs` and `src/credentials.mjs`: browser OAuth, private credential storage, and the auth history.
 - `src/status.mjs`: the read-only `zgap status` report.
@@ -61,6 +62,7 @@
 - Do not send a signal to a child on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
 - Write credential and preference files only through `writePrivateJson` or its helpers in `src/credentials.mjs`, which wait for a reader that blocks the replacement.
 - Keep `install.sh` and `install.ps1` equivalent: change both when an install step changes.
+- Keep the per-agent commands as package `bin` entries. Bun installs them as `.exe` files on Windows, and T3 Code cannot start Claude Code from a `.cmd` wrapper.
 - Verify Windows changes on a real Windows machine; POSIX runs skip the `windowsTest` cases.
 
 ## Ownership Boundaries

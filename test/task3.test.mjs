@@ -1408,6 +1408,8 @@ test("Bun package dry-run contains runtime files only", async () => {
   const packedLines = output.split(/\r?\n/).filter((line) => line.startsWith("packed "));
   for (const file of [
     "bin/zgap.mjs",
+    "bin/zgap-claude.mjs",
+    "bin/zgap-codex.mjs",
     "install.sh",
     "install.ps1",
     "src/cli.mjs",

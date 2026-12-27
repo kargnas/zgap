@@ -5,7 +5,9 @@
   "type": "module",
   "packageManager": "bun@1.3.6",
   "bin": {
-    "zgap": "bin/zgap.mjs"
+    "zgap": "bin/zgap.mjs",
+    "zgap-claude": "bin/zgap-claude.mjs",
+    "zgap-codex": "bin/zgap-codex.mjs"
   },
   "files": [
     "bin",
