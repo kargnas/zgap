@@ -336,14 +336,15 @@ test("Corner Map은 ready marker를 한국어로 표시한다", async (t) => {
   assert.equal(await resultPromise, 130);
 });
 
-test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", async () => {
+test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", async (t) => {
   const { main } = await import("../src/cli.mjs");
+  const configDir = await tempDir(t);
   let credentialRequest;
   let menuOptions;
 
   const result = await main({
     argv: [],
-    configDir: "/tmp/zgap-config",
+    configDir,
     credentialStateReader: async (options) => {
       credentialRequest = options;
       return "signed-in";
@@ -358,7 +359,7 @@ test("인자 없는 CLI는 credential 상태를 시작 메뉴에 전달한다", 
   });
 
   assert.equal(result, 23);
-  assert.deepEqual(credentialRequest, { credentialFile: path.join("/tmp/zgap-config", "credentials.json") });
+  assert.deepEqual(credentialRequest, { credentialFile: path.join(configDir, "credentials.json") });
   assert.equal(menuOptions.credentialState, "signed-in");
   assert.equal(typeof menuOptions.actions.login, "function");
   assert.equal(typeof menuOptions.actions.codex, "function");
@@ -489,12 +490,13 @@ test("저장된 dangerous mode는 Codex와 Claude 직접 명령에 함께 적용
   ]);
 });
 
-test("sessions direct command는 현재 디렉터리의 browser를 연다", async () => {
+test("sessions direct command는 현재 디렉터리의 browser를 연다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let options;
 
   const result = await main({
     argv: ["resume"],
+    configDir: await tempDir(t),
     cwd: "/repo/worktree",
     sessionBrowser: async (value) => { options = value; return 12; },
   });
@@ -564,13 +566,14 @@ test("resume 명령은 로컬 네이티브 선택 시 native로 재개한다", a
   assert.deepEqual(calls, [{ args: ["--resume", "claude-id"], options: { configDir: "/config", native: true } }]);
 });
 
-test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", async () => {
+test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let menuCalls = 0;
   let browserCalls = 0;
 
   const result = await main({
     argv: [],
+    configDir: await tempDir(t),
     cwd: "/repo",
     credentialStateReader: async () => "signed-in",
     credentialReader: async () => ({ access_token: "invalid" }),
@@ -591,12 +594,13 @@ test("start menu의 Resume에서 뒤로 오면 start menu를 다시 연다", asy
   assert.equal(browserCalls, 1);
 });
 
-test("start menu의 Resume가 quit하면 start menu를 다시 열지 않는다", async () => {
+test("start menu의 Resume가 quit하면 start menu를 다시 열지 않는다", async (t) => {
   const { main } = await import("../src/cli.mjs");
   let menuCalls = 0;
 
   const result = await main({
     argv: [],
+    configDir: await tempDir(t),
     credentialStateReader: async () => "signed-in",
     credentialReader: async () => ({ access_token: "invalid" }),
     startMenu: async ({ actions }) => {
