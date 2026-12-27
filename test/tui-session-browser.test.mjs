@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { test } from "./harness.mjs";
+import { test, untilMounted } from "./harness.mjs";
 
 async function flush(setup) {
+  await untilMounted(setup);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await setup.flush();
 }

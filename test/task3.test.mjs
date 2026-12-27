@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { posixTest, test, windowsTest } from "./harness.mjs";
+import { posixTest, test, untilMounted, windowsTest } from "./harness.mjs";
 import { fileURLToPath } from "node:url";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,6 +16,7 @@ async function tempDir(t) {
 }
 
 async function flushMenu(setup) {
+  await untilMounted(setup);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await setup.renderOnce();
 }

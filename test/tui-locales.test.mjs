@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { test } from "./harness.mjs";
+import { test, untilMounted } from "./harness.mjs";
 import { fileURLToPath } from "node:url";
 
 const repoDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function flushMenu(setup) {
+  await untilMounted(setup);
   await new Promise((resolve) => setTimeout(resolve, 25));
   await setup.renderOnce();
 }

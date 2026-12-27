@@ -1,5 +1,6 @@
 import { chmod, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { test as bunTest } from "bun:test";
 
 // bun's runner drops node:test suites whenever registration overlaps another file's
@@ -34,4 +35,10 @@ export async function installFakeAgent(directory, name, source) {
   const shim = path.join(directory, `${name}.cmd`);
   await writeFile(shim, `@ECHO off\r\nSETLOCAL\r\nSET dp0=%~dp0\r\n"node"  "%dp0%\\${name}.mjs" %*\r\n`);
   return shim;
+}
+
+// The TUI reads its locale files before it draws, which takes longer than a fixed delay on a slow machine.
+export async function untilMounted({ renderer }) {
+  const deadline = Date.now() + 5_000;
+  while (!renderer.isDestroyed && renderer.root.getChildrenCount() === 0 && Date.now() < deadline) await delay(5);
 }
