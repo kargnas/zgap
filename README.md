@@ -4,11 +4,19 @@
 
 ## Quick Start
 
+On macOS and Linux:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/kargnas/zgap/main/install.sh | bash
 ```
 
-The installer adds `zgap` through Bun and installs Bun first when needed. When it finishes, it reports where `zgap` was installed and, if Bun's bin directory is missing from your PATH, prints the line to add to your shell profile.
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/kargnas/zgap/main/install.ps1 | iex
+```
+
+The installer adds `zgap` through Bun and installs Bun first when needed. When it finishes, it reports where `zgap` was installed and, if Bun's bin directory is missing from your PATH, prints the line to add to your shell profile, or on Windows the command that adds it to your user PATH.
 Keep the global install pointed at GitHub for automatic updates. For local
 development, run `bun run bin/zgap.mjs` from the checkout instead of linking it
 into Bun's global dependencies; linked checkouts intentionally skip updates.
@@ -29,9 +37,11 @@ zgap login --api-key 'YOUR_API_KEY'
 zgap login api < /path/to/api-key.txt
 ```
 
+PowerShell has no `<` operator, so pipe the file there: `Get-Content api-key.txt | zgap login api`.
+
 Keys passed with `--api-key` may appear in shell history and process listings. Standard input keeps the key out of the command arguments. Both methods validate the key's format locally and save it without contacting the proxy.
 
-Browser OAuth and API-key login replace each other because only one credential is active. Both modes use the same private `credentials.json`; zgap writes it with mode `0600` and its directory with mode `0700` on macOS and Linux. `zgap logout` removes either credential.
+Browser OAuth and API-key login replace each other because only one credential is active. Both modes use the same private `credentials.json`; zgap writes it with mode `0600` and its directory with mode `0700` on macOS and Linux. On Windows the files keep the access rules of your `%APPDATA%` folder. `zgap logout` removes either credential.
 
 `zgap status` shows the active credential and the most recent sign-in events, for investigating authentication problems. For browser OAuth it shows the account, user and session IDs, and when the access and refresh tokens expire. An API key appears masked, with at most its last four characters. The command only reads local files: it does not contact the proxy, refresh the token, or create `config.yml`. Times appear in the local time zone.
 
@@ -47,6 +57,8 @@ the model provider.
 The first proxy-backed command creates `config.yml` when it is missing. The file is stored at `$XDG_CONFIG_HOME/zgap/config.yml` when `XDG_CONFIG_HOME` is set, `%APPDATA%\zgap\config.yml` on Windows, and `~/.config/zgap/config.yml` otherwise. Its generated comments explain the `host` option; enter a hostname without a URL scheme, port, or path. An existing file is never replaced.
 
 Codex, Claude Code, and OMP are currently supported. Existing local configuration and session history remain in their normal locations. `zgap omp` loads its provider override only in the launched OMP process: the server model catalog and context-window metadata populate the `openai-codex` and `anthropic` providers, their requests use the configured proxy, direct official usage checks for those providers are disabled, and a regular `omp` process remains unchanged. The standalone `zgap omp usage` command is rejected.
+
+On Windows, zgap starts agents installed as an `.exe` or through an npm or pnpm command shim. It reads the shim and runs the program behind it, because `cmd.exe` would corrupt the settings that zgap passes as arguments. Any other `.cmd` or `.bat` file stops the launch with an error.
 
 Put every `-c` / `--config` option **before** `exec` or other Codex subcommands:
 

@@ -19,8 +19,10 @@ import {
 import { readSystemInfo } from "./system-info.mjs";
 
 function defaultOpenBrowser(url) {
-  const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
+  // cmd.exe `start` would cut the URL at its first `&`, so Windows opens it without a shell.
+  const [command, ...args] = process.platform === "darwin" ? ["open", url]
+    : process.platform === "win32" ? ["rundll32", "url.dll,FileProtocolHandler", url]
+      : ["xdg-open", url];
   const child = spawn(command, args, { detached: true, stdio: "ignore" });
   child.on("error", () => {});
   child.unref();

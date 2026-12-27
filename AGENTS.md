@@ -17,6 +17,7 @@
 - `src/config.mjs`: strict `config.yml` parsing and agent proxy host normalization.
 - `src/preferences.mjs`: persistent local launch-mode preferences.
 - `src/catalog.mjs` and `src/codex.mjs`: Codex-specific discovery, ephemeral catalog assembly, and launch arguments.
+- `src/executable.mjs`: agent lookup on PATH and Windows command shim resolution.
 - `src/claude.mjs`: Claude Code launch arguments, inline settings, and child environment cleanup.
 - `src/omp.mjs`: OMP authentication/version gates, process arguments, signal forwarding, and process-local extension loading.
 - `src/omp-skills.mjs`: read-only OMP skill discovery for the LEAN selector.
@@ -53,6 +54,14 @@
 - Never derive a script runtime from `process.execPath` inside a child agent. Under the single-file executable it resolves to the agent binary, so running it relaunches the agent instead of the zgap CLI and yields an empty credential. `runOmp` passes its own runtime in `ZGAP_RUNTIME` for this reason.
 - Verify credential-command and launch changes against both OMP forms. The npm script alone does not prove the single-file executable works.
 - A spawned child receives only descriptors 0-2; an inherited credential descriptor never reaches OMP by itself. `zgap omp --credential-fd` therefore reads the descriptor in the parent and re-delivers the key through an explicit pipe on descriptor 3 announced by the extension-owned `--zgap-credential-fd` flag. Keep every credential read in that mode off `process.env` and off the credential path.
+
+## Windows
+
+- Find and start agents only through `src/executable.mjs`. Never spawn a `.cmd` file or build a `cmd.exe` command line for an agent: Bun refuses the first, and the second corrupts JSON and TOML arguments.
+- Do not send a signal to a child on Windows. The console already delivers Ctrl+C to it, and `kill()` there ends the process without cleanup.
+- Write credential and preference files only through `writePrivateJson` or its helpers in `src/credentials.mjs`, which wait for a reader that blocks the replacement.
+- Keep `install.sh` and `install.ps1` equivalent: change both when an install step changes.
+- Verify Windows changes on a real Windows machine; POSIX runs skip the `windowsTest` cases.
 
 ## Ownership Boundaries
 
@@ -93,5 +102,7 @@
 ## Tests and Changes
 
 - Add behavior coverage beside the relevant existing suite in `test/` and run the focused test before `bun test`.
+- Create fake agents with `installFakeAgent` from `test/harness.mjs` so the same test runs on Windows. Use `posixTest` and `windowsTest` only for behavior that the other platform does not have.
+- Process start is slow on Windows, so run the suites there one file at a time with `--timeout 90000`.
 - Preserve unrelated dirty files, `.agents/ai-tasks/**`, and plan files.
 - Use Korean Conventional Commit titles for completed changes; stage only files belonging to the change.

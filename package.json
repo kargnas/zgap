@@ -10,7 +10,8 @@
   "files": [
     "bin",
     "src",
-    "install.sh"
+    "install.sh",
+    "install.ps1"
   ],
   "scripts": {
     "test": "bun test"

@@ -136,6 +136,11 @@ async function readConversationPreview(pathname, { includeLatestAssistantLine = 
   return includeLatestAssistantLine ? { preview, latestAssistantLine } : preview;
 }
 
+// Codex on Windows records verbatim paths such as \\?\C:\repo, which never match the plain directory.
+function plainPath(value) {
+  return value.replace(/^\\\\\?\\(UNC\\)?/, (_prefix, unc) => (unc ? "\\\\" : ""));
+}
+
 function normalizeRecord(record, agent) {
   if (!record || typeof record !== "object") return null;
   const id = record.id ?? record.sessionId;
@@ -153,7 +158,7 @@ function normalizeRecord(record, agent) {
     agent,
     provider: agent === "codex" ? (typeof record.model_provider === "string" ? record.model_provider : null) : null,
     id,
-    cwd: path.resolve(cwd),
+    cwd: path.resolve(plainPath(cwd)),
     title,
     preview: normalizePreview(record.preview),
     updatedAt: asNumber(record.updatedAt ?? record.updated_at ?? record.modified ?? record.fileMtime ?? record.timestamp),

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ORIGIN, REQUEST_TIMEOUT_MS } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
-import { findExecutable } from "./executable.mjs";
+import { findExecutable, launchCommand } from "./executable.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
@@ -84,7 +84,9 @@ function shellQuote(value) {
 }
 
 function apiKeyHelper(credentialFile) {
-  return [process.execPath, CLI_FILE, "auth-token", credentialFile].map(shellQuote).join(" ");
+  // Claude Code runs this through cmd.exe on Windows, where only double quotes group a path.
+  const quote = process.platform === "win32" ? (value) => `"${value}"` : shellQuote;
+  return [process.execPath, CLI_FILE, "auth-token", credentialFile].map(quote).join(" ");
 }
 
 async function extractClaudeSettings(args, cwd) {
@@ -154,7 +156,8 @@ export async function runClaude(args, {
     const handler = () => {
       if (receivedSignal) return;
       receivedSignal = signal;
-      if (child?.exitCode == null) child?.kill(signal);
+      // A Windows console already sent Ctrl+C to the child, and kill() there ends it without cleanup.
+      if (process.platform !== "win32" && child?.exitCode == null) child?.kill(signal);
     };
     signalHandlers.set(signal, handler);
     process.on(signal, handler);
@@ -202,14 +205,16 @@ export async function runClaude(args, {
         env: { ...extracted.settings.env, ...claudeSettingsEnv(origin, requestHeaders, modelAliases) },
       }));
     }
+    const [command, commandArgs] = await launchCommand(claudePath, [
+      ...proxyArgs,
+      ...(dangerousMode && !args.includes("--dangerously-skip-permissions")
+        ? ["--dangerously-skip-permissions"]
+        : []),
+      ...args,
+    ], { env });
+    abortIfSignaled();
     return await new Promise((resolve, reject) => {
-      child = spawn(claudePath, [
-        ...proxyArgs,
-        ...(dangerousMode && !args.includes("--dangerously-skip-permissions")
-          ? ["--dangerously-skip-permissions"]
-          : []),
-        ...args,
-      ], { cwd, env, stdio: "inherit" });
+      child = spawn(command, commandArgs, { cwd, env, stdio: "inherit" });
       child.once("error", (error) => reject(error.code === "ENOENT"
         ? new Error("Claude CLI is not installed or not in PATH.")
         : error));

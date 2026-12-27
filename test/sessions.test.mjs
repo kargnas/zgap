@@ -4,7 +4,10 @@ import { mkdtemp, mkdir, writeFile, rm, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { test } from "./harness.mjs";
+import { test, windowsTest } from "./harness.mjs";
+
+// Claude Code encodes the drive as well, so C:\Users becomes "C--Users".
+const ENCODED_DRIVE = process.platform === "win32" ? `${path.resolve("/")[0]}-` : "";
 
 const sessions = await import("../src/sessions.mjs");
 const execFileAsync = promisify(execFile);
@@ -124,8 +127,21 @@ test("listSessions applies one scope predicate to partial and final records", as
   assert.deepEqual(result.map(({ id }) => id), ["main", "main-claude"]);
 });
 
+windowsTest("repo scope includes Codex sessions recorded with a verbatim Windows path", async () => {
+  const result = await sessions.listSessions({
+    cwd: "C:\\fixture\\repo",
+    repositoryRoots: ["C:\\fixture\\repo"],
+    readCodex: async () => [
+      { id: "drive", model_provider: "zgap", cwd: "\\\\?\\C:\\fixture\\repo\\src", title: "Drive", updated_at: 1 },
+    ],
+    readClaude: async () => [],
+    readOmp: async () => [],
+  });
+  assert.deepEqual(result.map(({ id, cwd }) => ({ id, cwd })), [{ id: "drive", cwd: "C:\\fixture\\repo\\src" }]);
+});
+
 test("listSessions reads Codex sqlite and Claude index records", async (t) => {
-  const root = "/fixture/repo";
+  const root = path.resolve("/fixture/repo");
   const result = await sessions.listSessions({
     cwd: root,
     codexHome: "/missing",
@@ -235,7 +251,7 @@ test("Codex fallback recursively aggregates one nested JSONL session", async (t)
   const result = await sessions.listSessions({ codexHome: home, claudeHome: "/missing", ompAgentDir: "/missing", all: true });
   const session = result.find(({ id }) => id === "nested");
   assert.deepEqual(session, {
-    agent: "codex", provider: "agp", id: "nested", cwd: "/repo", title: "first command",
+    agent: "codex", provider: "agp", id: "nested", cwd: path.resolve("/repo"), title: "first command",
     preview: { turns: [] }, previewLocator: { type: "jsonl", path: path.join(nested, "one.jsonl") },
     // The fixture file was written moments ago, so the recent-write heuristic marks it active.
     updatedAt: Date.parse("2026-08-14T00:00:00Z"), active: true,
@@ -258,7 +274,7 @@ test("Claude JSONL ai-title wins over first user prompt and excludes subagents",
   const result = await sessions.listSessions({ codexHome: "/missing", claudeHome: home, ompAgentDir: "/missing", all: true });
   const session = result.find(({ id }) => id === "main");
   assert.deepEqual(session, {
-    agent: "claude", provider: null, id: "main", cwd: "/repo", title: "AI title", preview: {
+    agent: "claude", provider: null, id: "main", cwd: path.resolve("/repo"), title: "AI title", preview: {
       turns: [],
       // The fixture file was written moments ago, so the recent-write heuristic marks it active.
     }, previewLocator: { type: "jsonl", path: path.join(project, "main.jsonl") }, updatedAt: Date.parse("2026-08-14T00:00:00Z"), active: true,
@@ -285,8 +301,8 @@ test("Claude JSONL은 local command metadata를 건너뛰고 첫 사용자 명�
 test("repo scope reads Claude project directory encoded from a related worktree root", async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), "zgap-claude-scope-"));
   t.after(() => rm(home, { recursive: true, force: true }));
-  const root = "/Users/example/projects/zgap";
-  const project = path.join(home, "projects", "-Users-example-projects-zgap");
+  const root = path.resolve("/Users/example/projects/zgap");
+  const project = path.join(home, "projects", `${ENCODED_DRIVE}-Users-example-projects-zgap`);
   await mkdir(project, { recursive: true });
   await writeFile(path.join(project, "one.jsonl"), [
     JSON.stringify({ type: "attachment", sessionId: "one", cwd: root, timestamp: "2026-08-14T00:00:00Z" }),
@@ -317,8 +333,8 @@ test("repo scope encodes every non-alphanumeric path character like Claude Code"
   const home = await mkdtemp(path.join(os.tmpdir(), "zgap-claude-encode-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   // Claude Code turns `_`, `.`, and other symbols into "-" in project directory names.
-  const root = "/Users/example/projects/_video/nell.mv";
-  const project = path.join(home, "projects", "-Users-example-projects--video-nell-mv");
+  const root = path.resolve("/Users/example/projects/_video/nell.mv");
+  const project = path.join(home, "projects", `${ENCODED_DRIVE}-Users-example-projects--video-nell-mv`);
   await mkdir(project, { recursive: true });
   await writeFile(path.join(project, "one.jsonl"), JSON.stringify(
     { type: "user", sessionId: "one", cwd: root, message: { role: "user", content: "underscore repo prompt" }, timestamp: "2026-08-14T00:00:01Z" },
@@ -371,7 +387,7 @@ test("OMP 목록은 최상위 세션만 읽고 현재 제목과 미리보기를 
     agent: "omp",
     provider: null,
     id: "exact-omp-id",
-    cwd: "/repo",
+    cwd: path.resolve("/repo"),
     title: "Later title",
     preview: { turns: [] },
     previewLocator: { type: "jsonl", path: sessionPath },
@@ -523,7 +539,7 @@ test("Codex SQLite lists metadata without scanning JSONL and loads preview on de
   const result = await sessions.listSessions({ codexHome: home, claudeHome: "/missing", ompAgentDir: "/missing", all: true });
   const sqliteSession = result.find(({ id }) => id === "sqlite-session");
   assert.deepEqual(sqliteSession, {
-    agent: "codex", provider: "agp", id: "sqlite-session", cwd: "/repo", title: "SQLite title",
+    agent: "codex", provider: "agp", id: "sqlite-session", cwd: path.resolve("/repo"), title: "SQLite title",
     preview: { turns: [] }, previewLocator: { type: "jsonl", path: rolloutPath },
     updatedAt: 100,
   });

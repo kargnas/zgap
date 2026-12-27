@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { credentialsPath, defaultConfigDir, resolveAccessToken } from "./credentials.mjs";
-import { findExecutable } from "./executable.mjs";
+import { findExecutable, launchCommand } from "./executable.mjs";
 import {
   assertOmpLaunchArgs,
   assertOmpVersion,
@@ -24,14 +24,18 @@ const FORWARDED_SIGNALS = process.platform === "win32"
 export async function resolveOmpExecutable(options) {
   const ompPath = await findExecutable("omp", options);
   if (!ompPath) {
-    throw new Error("OMP CLI is not installed or not in PATH. Install it with:\n  curl -fsSL https://omp.sh/install | sh");
+    const installCommand = process.platform === "win32"
+      ? "irm https://omp.sh/install.ps1 | iex"
+      : "curl -fsSL https://omp.sh/install | sh";
+    throw new Error(`OMP CLI is not installed or not in PATH. Install it with:\n  ${installCommand}`);
   }
   return ompPath;
 }
 
 export async function readOmpVersion(ompPath, env = process.env) {
+  const [command, commandArgs] = await launchCommand(ompPath, ["--version"], { env });
   const output = await new Promise((resolve, reject) => {
-    execFile(ompPath, ["--version"], { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, commandArgs, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) reject(new Error(`OMP command failed (--version): ${stderr.trim() || error.message}`));
       else resolve(stdout);
     });
@@ -80,7 +84,8 @@ export async function runOmp(launchArgs, {
     const handler = () => {
       if (receivedSignal) return;
       receivedSignal = signal;
-      if (child?.exitCode == null) child?.kill(signal);
+      // A Windows console already sent Ctrl+C to the child, and kill() there ends it without cleanup.
+      if (process.platform !== "win32" && child?.exitCode == null) child?.kill(signal);
     };
     signalHandlers.set(signal, handler);
     process.on(signal, handler);
@@ -118,15 +123,17 @@ export async function runOmp(launchArgs, {
       // This random flag exists only if this exact extension loaded; otherwise OMP's second parse rejects it.
       proxyArgs.push("-e", OMP_EXTENSION_FILE, createOmpProviderHandshakeArgument());
     }
+    const [command, commandArgs] = await launchCommand(ompPath, [
+      ...proxyArgs,
+      ...(dangerousMode && !args.includes("--auto-approve") && !args.includes("--approval-mode") && !args.some((arg) => arg.startsWith("--approval-mode="))
+        ? ["--auto-approve"]
+        : []),
+      ...leanArgs,
+      ...args,
+    ], { env });
+    abortIfSignaled();
     return await new Promise((resolve, reject) => {
-      child = spawn(ompPath, [
-        ...proxyArgs,
-        ...(dangerousMode && !args.includes("--auto-approve") && !args.includes("--approval-mode") && !args.some((arg) => arg.startsWith("--approval-mode="))
-          ? ["--auto-approve"]
-          : []),
-        ...leanArgs,
-        ...args,
-      ], { cwd, env, stdio: "inherit" });
+      child = spawn(command, commandArgs, { cwd, env, stdio: "inherit" });
       child.once("error", (error) => reject(error.code === "ENOENT"
         ? new Error("OMP CLI is not installed or not in PATH.")
         : error));

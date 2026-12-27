@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { credentialsPath, resolveAccessToken } from "./credentials.mjs";
 import { REQUEST_TIMEOUT_MS } from "./constants.mjs";
-import { findExecutable } from "./executable.mjs";
+import { findExecutable, launchCommand } from "./executable.mjs";
 
 export async function resolveCodexExecutable(options) {
   const codexPath = await findExecutable("codex", options);
@@ -13,8 +13,9 @@ export async function resolveCodexExecutable(options) {
 }
 
 async function runCapture(codexPath, args, env = process.env) {
+  const [command, commandArgs] = await launchCommand(codexPath, args, { env });
   return new Promise((resolve, reject) => {
-    execFile(codexPath, args, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile(command, commandArgs, { env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(`Codex command failed (${args.join(" ")}): ${stderr.trim() || error.message}`));
         return;

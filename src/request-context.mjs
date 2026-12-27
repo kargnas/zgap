@@ -27,7 +27,7 @@ function gitRepoRoot(cwd) {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: GIT_TIMEOUT_MS,
     }).trim();
-    root = commonDir ? path.dirname(commonDir) : undefined;
+    root = commonDir ? path.normalize(path.dirname(commonDir)) : undefined;
   } catch {
     root = undefined;
   }

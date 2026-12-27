@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { CODEX_PROVIDER_ID, ORIGIN } from "./constants.mjs";
 import { credentialsPath, defaultConfigDir } from "./credentials.mjs";
 import { createEphemeralCatalog, removeEphemeralCatalog, resolveCodexExecutable } from "./catalog.mjs";
+import { launchCommand } from "./executable.mjs";
 import { createRequestContext, requestContextHeaders, resumeSessionId } from "./request-context.mjs";
 
 const CLI_FILE = realpathSync(fileURLToPath(new URL("../bin/zgap.mjs", import.meta.url)));
@@ -46,7 +47,8 @@ export async function runCodex(args, {
     const handler = () => {
       if (receivedSignal) return;
       receivedSignal = signal;
-      if (child?.exitCode == null) child?.kill(signal);
+      // A Windows console already sent Ctrl+C to the child, and kill() there ends it without cleanup.
+      if (process.platform !== "win32" && child?.exitCode == null) child?.kill(signal);
     };
     signalHandlers.set(signal, handler);
     process.on(signal, handler);
@@ -84,15 +86,16 @@ export async function runCodex(args, {
         `model_catalog_json=${JSON.stringify(ephemeral.target)}`,
       );
     }
+    const [command, commandArgs] = await launchCommand(codexPath, [
+      ...proxyArgs,
+      ...(dangerousMode && !args.includes("--dangerously-bypass-approvals-and-sandbox")
+        ? ["--dangerously-bypass-approvals-and-sandbox"]
+        : []),
+      ...args,
+    ], { env });
+    abortIfSignaled();
     return await new Promise((resolve, reject) => {
-      const launchArgs = [
-        ...proxyArgs,
-        ...(dangerousMode && !args.includes("--dangerously-bypass-approvals-and-sandbox")
-          ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : []),
-        ...args,
-      ];
-      child = spawn(codexPath, launchArgs, { cwd, env, stdio: "inherit" });
+      child = spawn(command, commandArgs, { cwd, env, stdio: "inherit" });
       child.once("error", (error) => reject(error.code === "ENOENT"
         ? new Error("Codex CLI is not installed or not in PATH.")
         : error));
