@@ -18,6 +18,7 @@
 - `src/config.mjs`: strict `config.yml` parsing and agent proxy host normalization.
 - `src/preferences.mjs`: persistent local launch-mode preferences.
 - `src/catalog.mjs` and `src/codex.mjs`: Codex-specific discovery, ephemeral catalog assembly, and launch arguments.
+- `src/models.mjs`: the model saved in an agent's settings and its replacement when the proxy does not list it.
 - `src/executable.mjs`: agent lookup on PATH and Windows command shim resolution.
 - `src/claude.mjs`: Claude Code launch arguments, inline settings, and child environment cleanup.
 - `src/omp.mjs`: OMP authentication/version gates, process arguments, signal forwarding, and process-local extension loading.
@@ -97,6 +98,7 @@
 - Keep `login` credential-only: write the zgap credential path and its auth history, and do not mutate the user's Codex configuration.
 - Keep agent configuration process-local: `zgap codex` injects launch arguments and a temporary catalog, `zgap claude` injects child environment and inline settings, and `zgap omp` additively loads the shipped provider override with a required extension-owned CLI flag. Regular OMP configuration, ambient extensions, and history remain active and untouched.
 - Preserve each supported agent's normal local configuration and history.
+- Replace an unlisted model only when it comes from saved settings, always from the server's list, and always with a printed notice for the main model. Never replace a model that the caller chose.
 
 ## Self reviewing
 

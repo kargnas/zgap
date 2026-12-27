@@ -1170,6 +1170,81 @@ else writeFileSync(process.env.FAKE_CODEX_MARKER, "ran");
   assert.equal(await readFile(path.join(codexHome, "config.toml"), "utf8"), existingConfig);
 });
 
+test("codex는 설정의 모델이 목록에 없으면 목록의 모델로 시작하고 안내한다", async (t) => {
+  const root = await tempDir(t);
+  const home = path.join(root, "home");
+  const configRoot = path.join(root, "config");
+  const fakeBin = path.join(root, "bin");
+  const marker = path.join(root, "argv.json");
+  await mkdir(path.join(configRoot, "zgap"), { recursive: true });
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await mkdir(fakeBin);
+  const gateway = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ models: [{ slug: "gpt-a" }, { slug: "gpt-b" }, { slug: "vendor/vendor/gpt-c" }] }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => gateway.close());
+  const redirect = await installGatewayFetchRedirect(t, gateway.address().port);
+  const { saveApiKey } = await import("../src/credentials.mjs");
+  await saveApiKey({ configDir: path.join(configRoot, "zgap"), apiKey: "sk-cliproxy-test" });
+  await installFakeAgent(fakeBin, "codex", `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "--version") process.stdout.write("codex-cli 1.0.0\\n");
+else writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
+`);
+  await writeFile(path.join(home, ".codex", "config.toml"), 'model = "magpie/openai/gpt-b"\n');
+  // Only Bun parses TOML, and it loads the fetch redirect through --preload instead of NODE_OPTIONS.
+  const child = spawn(process.execPath, ["--preload", fileURLToPath(redirect), cliPath, "codex", "exec"], {
+    cwd: root,
+    env: { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configRoot, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` },
+  });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, stderr);
+  const argv = JSON.parse(await readFile(marker, "utf8"));
+  assert.ok(argv.indexOf('model="gpt-b"') > 0 && argv.indexOf('model="gpt-b"') < argv.indexOf("exec"));
+  assert.equal(stderr.trim(), 'zgap: Your Codex settings use the model "magpie/openai/gpt-b", which the proxy does not list. Starting with "gpt-b".');
+});
+
+test("claude는 설정에 있는 다른 provider의 모델 이름을 목록의 모델로 바꾸고 안내한다", async (t) => {
+  const root = await tempDir(t);
+  const home = path.join(root, "home");
+  const configRoot = path.join(root, "config");
+  const fakeBin = path.join(root, "bin");
+  const marker = path.join(root, "argv.json");
+  await mkdir(path.join(configRoot, "zgap"), { recursive: true });
+  await mkdir(path.join(home, ".claude"), { recursive: true });
+  await mkdir(fakeBin);
+  const gateway = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ data: [{ id: "claude-opus-5[1m]" }, { id: "claude-haiku-5[1m]" }, { id: "claude-openai/gpt-b[1m]" }] }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => gateway.close());
+  const redirect = await installGatewayFetchRedirect(t, gateway.address().port);
+  const { saveApiKey } = await import("../src/credentials.mjs");
+  await saveApiKey({ configDir: path.join(configRoot, "zgap"), apiKey: "sk-cliproxy-test" });
+  await installFakeAgent(fakeBin, "claude", `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
+`);
+  await writeFile(path.join(home, ".claude", "settings.json"), JSON.stringify({
+    model: "magpie/anthropic/claude-haiku-5[1m]",
+    env: { ANTHROPIC_SMALL_FAST_MODEL: "magpie/openai/gpt-b" },
+  }));
+  const result = await runCli(["claude"], { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: configRoot, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`, NODE_OPTIONS: `--import=${redirect}` });
+  assert.equal(result.code, 0, result.stderr);
+  const argv = JSON.parse(await readFile(marker, "utf8"));
+  const settings = JSON.parse(argv[argv.indexOf("--settings") + 1]);
+  assert.equal(settings.model, "claude-haiku-5[1m]");
+  assert.equal(settings.env.ANTHROPIC_SMALL_FAST_MODEL, "claude-openai/gpt-b[1m]");
+  assert.match(result.stderr, /zgap: Your Claude Code settings use the model "magpie\/anthropic\/claude-haiku-5\[1m\]".*Starting with "claude-haiku-5\[1m\]"/);
+});
+
 test("claude는 gateway 목록으로 계열별 별칭만 채우고 모델 선택은 Claude Code에 맡긴다", async (t) => {
   const root = await tempDir(t);
   const home = path.join(root, "home");
